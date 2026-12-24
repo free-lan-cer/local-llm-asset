@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ko"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3D 아바타 · Asset Forge</title><link rel="icon" href="/logo.svg">
+<link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/avatar.css">
+</head><body>
+<header><div class="wrap bar"><a class="brand" href="/"><img src="/logo.svg" alt="">Asset Forge</a>
+<a href="/" class="muted">← 생성 스튜디오</a><span id="stats" class="muted"></span></div></header>
+<main class="wrap">
+<div class="heading line"><h1>3D 아바타</h1><button id="load" class="secondary">설정 불러오기</button><input hidden id="file" type="file" accept=".json"></div>
+<section class="workspace">
+<form class="panel" id="creator">
+<h2>캐릭터 설정</h2>
+<div class="row"><label>이름<input id="name" value="Lumi" maxlength="50" required></label><label>제작자<input id="author" value="Local Artist" maxlength="60" required></label></div>
+<div class="row"><label>귀 모양<select id="ears"><option value="cat">고양이 귀</option><option value="human">사람 귀</option></select></label>
+<label>상업 이용 설정<select id="usage"><option value="personalProfit">개인 수익 허용</option><option value="corporation">법인 이용 포함</option><option value="personalNonProfit">개인 비영리</option></select></label></div>
+<div class="line"><h2>색상</h2><button id="reset" type="button" class="small">기본 색상</button></div>
+<div class="segments" id="themes"><button type="button" class="active">밤바다</button><button type="button">벚꽃</button><button type="button">시트러스</button></div>
+<div id="colors">
+<label><input type="color" id="hair" value="#343152">머리</label>
+<label><input type="color" id="iris" value="#18adba">눈동자</label>
+<label><input type="color" id="skin" value="#ffdbbb">피부</label>
+<label><input type="color" id="coat" value="#394861">코트</label>
+<label><input type="color" id="scarf" value="#33bab4">목도리</label>
+</div>
+<hr>
+<h2>VRM 1.0 내보내기</h2>
+<p class="muted">기본 T 자세와 뼈대 21개, 표정 11개를 포함합니다. 아바타 사용자는 제작자 본인으로 설정되며 재배포는 허용하지 않습니다.</p>
+<button class="primary" id="save" type="submit">VRM + 설정 저장</button>
+<div id="result" role="status"></div><button type="button" id="open" class="small" hidden>아바타 폴더 열기 ↗</button>
+</form>
+<div class="panel viewer">
+<div id="stage">
+<div class="toolbar line"><div class="segments" id="zoom"><button class="active">전신</button><button>얼굴</button></div><button class="secondary" id="bones" aria-pressed="false">뼈대 보기</button></div>
+<p id="loading">3D 모델을 불러오는 중…</p>
+<span class="hint">드래그로 회전 · 휠로 확대</span></div>
+<div id="controls">
+<div class="line"><h2>동작 테스트</h2><button id="home" class="small">자세 초기화</button></div>
+<div id="poses" class="segments"><button class="active">기본 자세</button><button>손 흔들기</button><button>걷기</button><button>T 자세</button><button>수동</button></div>
+<div id="joints" hidden>
+<div class="line"><b>관절 조절</b><span class="small">캐릭터 기준 · 미리보기 전용</span></div>
+<div class="row"><label>왼팔 올리기<input type="range" id="leftArm" min="-75" max="75" value="-62"></label><label>오른팔 올리기<input type="range" id="rightArm" min="-75" max="75" value="-62"></label></div>
+<div class="row"><label>왼쪽 팔꿈치<input type="range" id="leftElbow" min="0" max="135" value="0"></label><label>오른쪽 팔꿈치<input type="range" id="rightElbow" min="0" max="135" value="0"></label></div>
+<div class="row"><label>왼쪽 무릎<input type="range" id="leftKnee" min="0" max="105" value="0"></label><label>오른쪽 무릎<input type="range" id="rightKnee" min="0" max="105" value="0"></label></div>
+</div>
+<div class="row"><label>표정<select id="face"><option value="">기본</option><option value="happy">미소</option><option value="surprised">놀람</option><option value="relaxed">편안함</option><option value="blink">두 눈 감기</option><option value="blinkLeft">왼쪽 윙크</option><option value="blinkRight">오른쪽 윙크</option></select></label>
+<label>입 모양<select id="mouth"><option value="">닫기</option><option value="talk">말하기 테스트</option><option value="aa">아</option><option value="ih">이</option><option value="ou">우</option><option value="ee">에</option><option value="oh">오</option></select></label></div>
+<div class="row"><label>고개 돌리기<input type="range" id="yaw" min="-45" max="45" value="0"></label><label>고개 기울이기<input type="range" id="tilt" min="-24" max="24" value="0"></label><label class="toggle"><input type="checkbox" id="auto" checked><span></span>자동 깜빡임</label></div>
+</div></div>
+</section>
+</main><script type="module" src="/avatar.js"></script></body></html>

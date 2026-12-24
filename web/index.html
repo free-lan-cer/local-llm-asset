@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ko"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Asset Forge · 로컬 에셋 스튜디오</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/style.css">
+</head><body>
+<header><div class="wrap bar"><a class="brand" href="/"><img src="/logo.svg" alt="">Asset Forge</a>
+<nav id="nav"><button data-tab="studio"><i data-i="studio"></i>생성 스튜디오</button><button data-tab="library"><i data-i="grid"></i>보관함</button><button data-tab="queue"><i data-i="queue"></i>작업 대기열 <span id="badge"></span></button><button data-tab="presets"><i data-i="bookmark"></i>프리셋</button></nav>
+<div class="line health"><button id="health"></button><button data-action="settings" title="환경 설정"><i data-i="gear"></i></button></div></div></header>
+<aside class="telemetry" aria-label="PC 전체 자원 사용량">
+ <div class="wrap resourceRow">
+  <button data-action="settings" id="gauges" title="사용량과 최근 60초 최고값 보기">
+   <span class="metric" id="gpuMeter"><span><b>GPU</b><strong>—</strong></span><i></i></span>
+   <span class="metric" id="vramMeter"><span><b>VRAM</b><strong>—</strong><small></small></span><i></i></span>
+   <span class="metric" id="cpuMeter"><span><b>CPU</b><strong>—</strong></span><i></i></span>
+   <span class="metric" id="ramMeter"><span><b>RAM</b><strong>—</strong><small></small></span><i></i></span>
+  </button>
+  <button data-tab="queue" id="liveQueue" title="모든 창의 작업 대기열"><i data-i="queue"></i><span>연결 중</span></button>
+ </div>
+</aside>
+<main class="wrap">
+<div class="heading line"><h1 id="title">생성 스튜디오</h1><div class="line pageLinks"><a href="/avatar" target="_blank" rel="noopener" class="avatarLink"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0M19 4h4m-2-2v4"/></svg>3D 아바타</a><button id="folder" class="muted" data-action="open"></button></div></div>
+<section id="studio" class="workspace">
+<form id="editor" class="panel">
+<div class="segments" id="modes"><button type="button" data-mode="image"><i data-i="image"></i>이미지</button><button type="button" data-mode="sfx"><i data-i="wave"></i>효과음</button><button type="button" data-mode="music"><i data-i="music"></i>배경음악</button></div>
+<div class="row"><label>에셋 유형<select id="kind"></select></label><label id="styleLabel">화풍<select id="style"></select></label>
+<label id="soundLabel">저장 형식<select id="sound"><option value="wav">WAV</option><option value="ogg">OGG Vorbis</option></select></label></div>
+<input id="custom" placeholder="화풍 설명 (영어 권장)" maxlength="320">
+<div><div class="line"><label for="prompt">프롬프트</label><button type="button" class="small" data-action="example" title="예시 프롬프트"><i data-i="dice"></i>예시</button></div>
+<textarea id="prompt" maxlength="1200" rows="4" required placeholder="만들고 싶은 에셋을 설명해 주세요."></textarea>
+<div class="line under"><label class="toggle"><input type="checkbox" id="ai" checked><span></span><span id="helper"></span></label><span id="chars"></span></div></div>
+<div class="row"><label id="resolution">출력 크기<select id="size"></select></label>
+<label id="length">길이 (초)<input id="duration" type="number" min=".2" max="10" step=".05" value="2"></label>
+<label id="barLabel">길이 (초 · 최대 3분)<input id="musicSeconds" type="number" min="10" max="180" step="1" value="120"></label>
+<label>생성 수량<div id="stepper"><button type="button" data-action="minus" aria-label="수량 줄이기">−</button><output id="qty">1</output><button type="button" data-action="plus" aria-label="수량 늘리기">+</button></div></label></div>
+<div class="row" id="dimensions"><label>가로 (px)<input type="number" id="width" min="16" max="4096"></label><label>세로 (px)<input type="number" id="height" min="16" max="4096"></label></div>
+<details id="more"><summary><i data-i="sliders"></i>고급 설정<i data-i="down"></i></summary><div class="row">
+<label>시드<input type="number" id="seed" min="0" max="2147483647" placeholder="무작위"></label>
+<label id="bpmLabel">BPM (프롬프트 참고)<input type="number" id="bpm" min="55" max="200" placeholder="자동"></label>
+<label id="stepsLabel">샘플링 단계<input type="number" min="8" max="50" id="steps" value="24"></label></div>
+<div id="imageFields"><div class="row"><label>저장 형식<select id="format"><option value="png">PNG</option><option value="webp">WebP</option></select></label>
+<label class="toggle"><input type="checkbox" id="alpha"><span></span>배경 투명화</label></div>
+<label>제외할 요소<textarea id="negative" rows="2" maxlength="600"></textarea></label></div></details>
+<div class="actions"><button id="generate" class="primary" type="submit"><i data-i="spark"></i>에셋 생성</button><button type="button" class="square" data-action="save" title="현재 설정을 프리셋으로 저장"><i data-i="bookmark"></i></button></div>
+</form>
+<div class="right">
+<div id="preview" class="panel"></div>
+<div class="line recentHead"><h2 id="recentTitle">최근 이미지</h2><button class="small" data-tab="library">전체 보기<i data-i="right"></i></button></div><div id="recent"></div>
+</div>
+</section>
+<section id="other" hidden></section></main>
+<dialog id="modal"><div class="line"><h2 id="modalTitle"></h2><button data-action="close" title="닫기"><i data-i="close"></i></button></div><div id="modalBody"></div></dialog>
+<div id="toast" role="status" hidden></div>
+<script src="/app.js"></script></body></html>

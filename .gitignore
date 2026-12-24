@@ -1,0 +1,6 @@
+.runtime/
+GameAssets/
+state/
+__pycache__/
+*.pyc
+.venv/
