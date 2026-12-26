@@ -2,6 +2,7 @@
 import io
 import math
 import time
+from urllib.error import URLError
 from urllib.parse import urlencode
 
 import numpy as np
@@ -26,7 +27,7 @@ def duration(spec):
     if spec.get('music_seconds') is not None:
         return spec['music_seconds']
     # Old saved presets specify bars and BPM.
-    bpm = spec.get('bpm') or {'theme': 94, 'battle': 138, 'boss': 158}[spec['kind']]
+    bpm = spec.get('bpm') or {'theme': 94, 'battle': 138, 'boss': 158,'music':120}[spec['kind']]
     return min(180, max(10, spec.get('bars', 8) * 240 / bpm))
 
 
@@ -102,7 +103,13 @@ def render(graph):
     pid = engine.call(engine.COMFY + '/prompt', {'prompt': graph}, timeout=30)['prompt_id']
     deadline = time.monotonic() + 1800
     while time.monotonic() < deadline:
-        history = engine.call(engine.COMFY + '/history/' + pid, timeout=30).get(pid)
+        try:
+            history = engine.call(engine.COMFY + '/history/' + pid, timeout=30).get(pid)
+        except (TimeoutError, URLError):
+            # Long audio decoding can temporarily block the ComfyUI event loop.
+            # Keep polling the same prompt rather than submitting a duplicate.
+            time.sleep(1)
+            continue
         if history:
             entries = history.get('outputs', {}).get('7', {}).get('audio', [])
             if not entries:
@@ -122,7 +129,7 @@ def write_audio(path, data, rate, fmt):
             stream.write(data[i:i+4096])
 
 
-def prepare_audio(data, rate, seconds, kind):
+def prepare_audio(data, rate, seconds, kind, *, fade=True):
     """Check the decoded waveform before fades or normalization hide failures."""
     if not len(data) or not np.isfinite(data).all():
         raise ValueError('유효하지 않은 오디오 신호')
@@ -157,8 +164,8 @@ def prepare_audio(data, rate, seconds, kind):
     if np.max(np.abs(data)) < 1e-4:
         raise ValueError('요청한 구간에 소리 이벤트가 없음')
     # Short attacks need minimal fade-in to retain the transient.
-    fade_in = min(len(data)//4, round(rate * (.002 if kind in SFX else .12)))
-    fade_out = min(len(data)//4, round(rate * (.025 if kind in SFX else .12)))
+    fade_in = min(len(data)//4, round(rate * (.002 if kind in SFX else .12))) if fade else 0
+    fade_out = min(len(data)//4, round(rate * (.025 if kind in SFX else .12))) if fade else 0
     if fade_in:
         data[:fade_in] *= np.linspace(0, 1, fade_in)[:, None]
     if fade_out:

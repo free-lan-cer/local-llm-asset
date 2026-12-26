@@ -58,7 +58,7 @@ def verify():
             Image.open(io.BytesIO(call(base+'/thumb/'+row['id'],raw=True))).verify()
         else:
             x,sr = sf.read(io.BytesIO(data))
-            assert sr==44100 and x.shape[1]==2 and abs(len(x)/sr-row['meta']['seconds'])<.002
+            assert sr in (44100,48000) and x.shape[1]==2 and abs(len(x)/sr-row['meta']['seconds'])<.002
             assert np.isfinite(x).all() and x.std()>.001
             if full['details'].get('model','').startswith('stable_audio_3'):
                 if row['meta'].get('audio_issue'):

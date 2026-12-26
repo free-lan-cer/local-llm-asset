@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 import engine
 import resources
 import avatar
-from assets import STATE, DEFAULT, TYPES, AUDIO, STYLES, NEG, Spec, new_job, create
+from assets import STATE, DEFAULT, TYPES, AUDIO, MUSIC, STYLES, NEG, Spec, new_job, batch_jobs, create
 
 HOST = '127.0.0.1'
 PORT = 8765
@@ -96,6 +96,12 @@ def select_folder():
 
 def post(route,data):
     global stopping
+    if route=='/api/music-plan':
+        from music_plan import make_plan
+        spec = Spec.model_validate(data)
+        if spec.kind not in MUSIC or spec.music_model=='stable_audio':
+            raise ValueError('ACE-Step 음악 설정이 필요합니다.')
+        return make_plan(new_job(spec,config['root'])['spec'])
     if route=='/api/avatar/export':
         spec=avatar.Avatar.model_validate(data)
         return avatar.export(spec,Path(config['root']))
@@ -126,10 +132,7 @@ def post(route,data):
             if pending.qsize()+spec.count>48:
                 raise ValueError('대기열이 가득 찼습니다.')
             ids = []
-            for i in range(spec.count):
-                j = new_job(spec, config['root'])
-                if spec.seed is not None:
-                    j['spec']['seed'] = (spec.seed+i)%2147483648
+            for j in batch_jobs(spec,config['root']):
                 jobs[j['id']] = j
                 ids.append(j['id'])
                 pending.put(j)
@@ -196,7 +199,7 @@ class Handler(BaseHTTPRequestHandler):
         if route=='/api/state':
             with lock:
                 rows = [{k:v for k,v in j.items() if k!='details'} |
-                        {'meta':{k:v for k,v in j.get('details',{}).items() if k in ('width','height','seconds','model','audio_issue')}}
+                        {'meta':{k:v for k,v in j.get('details',{}).items() if k in ('width','height','seconds','model','audio_issue','music_plan','quality')}}
                         for j in reversed(jobs.values())]
                 return self.send(dict(**config,jobs=rows,health=health,styles=list(STYLES),
                                       kinds={**{k:v[0] for k,v in TYPES.items()},**AUDIO},negative=NEG))

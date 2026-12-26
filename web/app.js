@@ -21,9 +21,10 @@ const paths={
 const icon=n=>'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[n]+'"/></svg>';
 document.querySelectorAll('[data-i]').forEach(x=>x.outerHTML=icon(x.dataset.i));
 const esc=x=>String(x??'').replace(/[&<>"']/g,s=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[s]));
-const groups={image:['background','character','sprite','icon','effect','ui'],sfx:['attack','magic','explosion'],music:['theme','battle','boss']};
+const groups={image:['background','character','sprite','icon','effect','ui'],sfx:['attack','magic','explosion'],music:['music','theme','battle','boss']};
 const typeOf=k=>Object.keys(groups).find(m=>groups[m].includes(k));
 const examples={
+ music:'High-speed Japanese arcade boss theme, 190 BPM, D minor, cascading acoustic piano runs, bright synth brass lead, melodic electric bass, tight acoustic drums. Alternate the brass melody with piano responses, then build to a full-band climax. Instrumental, seamless loop.',
  background:'해 질 녘 황금빛 구름 아래, 청록색 강이 굽이치는 계곡과 절벽 위의 고대 성. 멀리 보이는 산맥과 들꽃이 핀 언덕.',
  character:'에메랄드색 후드와 금빛 머리띠를 두른 은발의 엘프 궁수, 숲의 아침 햇살',
  sprite:'붉은 목도리와 가죽 장화를 착용한 작은 여우 탐험가, 한 명의 전신 정면 모습',
@@ -50,7 +51,7 @@ const active=j=>j&&['running','queued'].includes(j.status);
 const title=j=>j.title||j.spec.prompt;
 const size=j=>j.meta.width?j.meta.width+' × '+j.meta.height:j.meta.seconds+'초';
 const ext=j=>j.file.split('.').pop().toUpperCase();
-const audioModel=j=>j.meta.model?(j.meta.model.includes('_medium')?'Stable Audio 3 Medium':'Stable Audio 3 Small')+(j.meta.audio_issue?' · 신호 오류, 재생성 필요':''):typeOf(j.spec.kind)!=='image'?'기존 합성':'';
+const audioModel=j=>j.meta.model?(j.meta.model.includes('xl_sft')?'ACE-Step 1.5 XL SFT':j.meta.model.includes('acestep')?'ACE-Step 1.5 Turbo':j.meta.model.includes('_medium')?'Stable Audio 3 Medium':'Stable Audio 3 Small')+(j.meta.audio_issue?' · 신호 오류, 재생성 필요':''):typeOf(j.spec.kind)!=='image'?'기존 합성':'';
 function toast(msg){
  clearTimeout(timer);$('toast').textContent=msg;show('toast',true);timer=setTimeout(()=>show('toast',false),4200)
 }
@@ -63,13 +64,55 @@ function dialog(t,html,large=false){
  if(!$('modal').open)$('modal').showModal()
 }
 function opts(values){return values.map(([k,v])=>'<option value="'+esc(k)+'">'+esc(v)+'</option>').join('')}
-function count(n){qty=Math.max(1,Math.min(8,n));$('qty').textContent=qty}
+const isAce=()=>mode==='music'&&val('musicModel').startsWith('ace_step_15');
+const pair=()=>isAce()&&$('compare').checked;
+const planned=j=>j.meta.music_plan?.planner?'음악 기획':'직접 생성';
+const meterName=m=>m==='6'?'6/8':m+'/4';
+const roots=['C','C#','Db','D','D#','Eb','E','F','F#','Gb','G','G#','Ab','A','A#','Bb','B'];
+$('keyscale').innerHTML=opts([['','자동'],...['major','minor'].flatMap(t=>roots.map(k=>[k+' '+t,k+' '+t]))]);
+let planTimer,planRequest=0;
+function previewPlan(){
+ clearTimeout(planTimer);
+ const request=++planRequest;
+ if(!isAce())return;
+ $('planTags').textContent='';
+ $('planText').textContent=val('prompt').trim()?'설정 확인 중…':'프롬프트를 입력하면 템포, 조성, 박자와 곡 구성을 확인할 수 있습니다.';
+ if(!val('prompt').trim())return;
+ planTimer=setTimeout(async()=>{
+  try{
+   const p=await api('music-plan',spec());
+   if(request!==planRequest)return;
+   const suffix={manual:' · 지정',hint:' · 추정',default:' · 기본',prompt:''};
+   const tags=[p.bpm+' BPM'+suffix[p.bpm_source],p.keyscale+suffix[p.key_source],meterName(p.timesignature),p.loop?'루프 연결':'일반 재생'];
+   $('planTags').innerHTML=tags.map(s=>'<span>'+esc(s)+'</span>').join('');
+   const sections=p.lyrics.split('\n\n').slice(1);
+   $('planText').textContent=sections.length?sections.join('  →  '):'연주곡 · 세부 전개는 모델에 맡깁니다.';
+  }catch(err){if(request===planRequest)$('planText').textContent=err.message}
+ },240)
+}
+function count(n){
+ qty=Math.max(1,Math.min(8,n));$('qty').textContent=qty;
+ $('generateText').textContent=mode==='music'?(pair()?'두 버전 생성':'음악 '+qty+'곡 생성'):'에셋 생성'
+}
 function changed(){
+ const music=mode==='music',ace=isAce(),xl=ace&&val('musicModel')==='ace_step_15_xl_sft';
  $('chars').textContent=val('prompt').length+' / 1200';
- $('helper').textContent=$('ai').checked?'Gemma로 프롬프트 다듬기':'원문 사용 · 영어 권장';
+ $('musicSeconds').max=val('musicModel').startsWith('ace_step_15')?'600':'380';
+ $('musicSeconds').title=val('musicModel').startsWith('ace_step_15')?'ACE-Step 1.5 최대 600초':'Stable Audio 3 Medium 최대 380초';
+ $('helper').textContent=ace?'동아시아 언어를 영어로 번역 · Gemma':$('ai').checked?'Gemma로 프롬프트 다듬기':'원문 사용 · 영어 권장';
+ show('musicOptions',music);show('musicHeader',music);show('typeRow',!music);
+ show('promptMode',music);show('aceOptions',ace);show('planPanel',ace);
+ show('plannerLabel',!pair());show('temperatureLabel',pair()||val('planner')==='on');
+ show('cfgLabel',xl);show('musicStepsLabel',xl);show('compareHelp',pair());
+ show('pairLabel',pair());show('qtyLabel',!pair());
+ $('promptMode').textContent=ace?($('ai').checked&&/[가-힣ぁ-ヿ一-鿿]/.test(val('prompt'))?'Gemma 번역 후 전달':'원문 그대로 전달'):$('ai').checked?'Gemma 사용':'원문 그대로 전달';
+ $('modelBadge').textContent=xl?'ACE-Step 1.5 XL SFT':ace?'ACE-Step 1.5 Turbo':'Stable Audio 3';
+ $('bpm').placeholder=ace?'설명에서 추출':'선택';
+ count(qty);
  show('custom',mode==='image'&&val('style')==='직접 설정');
  show('dimensions',mode==='image'&&val('size')==='custom');
- for(const id of ['width','height','duration','musicSeconds','bpm','steps'])$(id).disabled=!!$(id).closest('[hidden]')
+ for(const id of ['width','height','duration','musicSeconds','bpm','steps','musicCfg','musicSteps','temperature','structure'])$(id).disabled=!!$(id).closest('[hidden]');
+ previewPlan()
 }
 function setup(kind,s={}){
  mode=typeOf(kind);
@@ -78,10 +121,22 @@ function setup(kind,s={}){
  $('kind').innerHTML=opts(groups[mode].map(k=>[k,state.kinds[k]]));set('kind',kind);
  for(const k of ['styleLabel','resolution','imageFields','stepsLabel']) show(k,img);
  show('soundLabel',!img);show('barLabel',music);show('length',mode==='sfx');show('bpmLabel',music);
- set('prompt',s.prompt??examples[kind]);set('seed',s.seed);set('negative',s.negative??state.negative);
+ $('kindTitle').textContent=music?'저장 폴더':'에셋 유형';
+ if(music){
+  $('storage').append($('kindLabel'),$('soundLabel'));$('translator').append($('aiLabel'))
+ }else{
+  $('typeRow').prepend($('kindLabel'));$('typeRow').append($('soundLabel'));$('promptTools').prepend($('aiLabel'))
+ }
+ $('prompt').rows=music?6:4;
+ $('prompt').placeholder=music?'예) 190 BPM의 탄막 슈팅 연주곡. 피아노 속주로 시작해 신스 브라스가 주선율을 이어받고, 드럼과 베이스가 함께 고조되는 루프.':'만들고 싶은 에셋을 설명해 주세요.';
+ set('prompt',s.prompt??(music?'':examples[kind]));set('seed',s.seed);set('negative',s.negative??state.negative);
  set('steps',s.steps??24);set('duration',s.duration??(kind==='attack'?1.2:kind==='explosion'?5:2));set('bpm',s.bpm);
- set('musicSeconds',s.music_seconds??120);set('format',s.format??'png');set('sound',s.sound??(music?'ogg':'wav'));
- $('ai').checked=s.ai??true;$('alpha').checked=s.alpha??['sprite','effect'].includes(kind);
+ set('musicSeconds',s.music_seconds??120);set('format',s.format??'png');set('sound',s.sound??'wav');
+ set('musicModel',s.music_model??(s.prompt&&kind!=='music'?'stable_audio':'ace_step_15_xl_sft'));
+ set('keyscale',s.keyscale);set('meter',s.meter);set('structure',s.structure);set('loopMode',s.loop_mode??'auto');
+ set('planner',s.music_planner===false?'off':'on');$('compare').checked=s.music_compare??(music&&!s.prompt);
+ set('musicCfg',s.music_cfg??3.5);set('musicSteps',s.music_steps??50);set('temperature',s.music_temperature??.85);
+ $('ai').checked=s.ai??!music;$('alpha').checked=s.alpha??['sprite','effect'].includes(kind);
  if(img){
   const style=s.style??(kind==='sprite'?'픽셀 아트':'판타지 일러스트');
   set('style',state.styles.includes(style)?style:'직접 설정');set('custom',state.styles.includes(style)?'':style);
@@ -91,7 +146,7 @@ function setup(kind,s={}){
   set('size',choices.includes(chosen)?chosen:'custom');set('width',s.width||w);set('height',s.height||h)
  }
  count(s.count||1);changed();
- $('recentTitle').textContent='유형별 최근 '+({image:'이미지',sfx:'효과음',music:'배경음악'}[mode]);
+ $('recentTitle').textContent=music?'최근 음악':'유형별 최근 '+(img?'이미지':'효과음');
  lastList='';draw()
 }
 function spec(){
@@ -99,7 +154,15 @@ function spec(){
  if(mode==='image'){
   const dims=val('size')==='custom'?[val('width'),val('height')]:val('size').split('x');
   Object.assign(d,{style:val('style')==='직접 설정'?val('custom'):val('style'),steps:+val('steps'),negative:val('negative'),alpha:$('alpha').checked,format:val('format'),width:+dims[0],height:+dims[1]})
- }else Object.assign(d,{duration:+val('duration'),...(mode==='music'?{music_seconds:+val('musicSeconds')}:{}),sound:val('sound'),bpm:+val('bpm')||null});
+ }else if(mode==='music'){
+  Object.assign(d,{music_seconds:+val('musicSeconds'),music_model:val('musicModel'),sound:val('sound'),bpm:val('bpm')===''?null:+val('bpm')});
+  if(isAce()){
+   Object.assign(d,{count:pair()?2:qty,music_compare:pair(),music_planner:pair()||val('planner')==='on',
+    keyscale:val('keyscale'),meter:val('meter'),structure:val('structure').trim(),loop_mode:val('loopMode')});
+   if(d.music_planner)d.music_temperature=+val('temperature');
+   if(val('musicModel')==='ace_step_15_xl_sft')Object.assign(d,{music_cfg:+val('musicCfg'),music_steps:+val('musicSteps')})
+  }
+ }else Object.assign(d,{duration:+val('duration'),sound:val('sound')});
  return d
 }
 function thumb(j){
@@ -107,17 +170,35 @@ function thumb(j){
  return '<span class="thumb '+(j.spec.alpha?'check ':'')+(j.id===selected?'selected ':'')+(m==='image'?'':'audio')+'">'+
  (m==='image'?'<img alt="'+esc(title(j))+'" loading="lazy" src="/thumb/'+j.id+'">':icon(m==='music'?'music':'wave'))+'</span>'
 }
+function musicResult(j){
+ const p=j.meta.music_plan,q=j.meta.quality;
+ if(!p)return '';
+ const other=j.comparison&&done().find(x=>x.comparison===j.comparison&&x.id!==j.id);
+ const badges=[planned(j),p.bpm+' BPM',p.keyscale,meterName(p.timesignature)];
+ if(q?.crossfade_ms)badges.push('루프 '+q.crossfade_ms+' ms');
+ return '<div class="musicResult"><div class="line"><div class="tags">'+badges.map(v=>'<span>'+esc(v)+'</span>').join('')+
+ '</div>'+(other?'<button class="secondary" data-switch="'+other.id+'">'+planned(other)+' 버전 듣기 '+icon('right')+'</button>':'')+
+ '</div>'+(q?.warnings?.length?'<small class="warning">'+esc(q.warnings.join(' · '))+'</small>':'')+'</div>'
+}
+function musicDetails(data){
+ const p=data.details.music_plan,q=data.details.quality;
+ if(!p)return '';
+ const g=data.details.audio_workflow['5'].inputs;
+ return '<h3>사용한 생성 설정</h3><p>'+esc([p.planner?'1.7B 음악 기획':'직접 생성',p.bpm+' BPM',p.keyscale,meterName(p.timesignature),g.steps+'단계','CFG '+g.cfg].join(' · '))+
+ '</p><small>실제 시드 '+data.details.render_seed+' · 모델 출력 '+p.render_seconds+'초'+(q?.crossfade_ms?' · 루프 연결 '+q.crossfade_ms+' ms':'')+'</small><p>'+esc(p.lyrics)+'</p>'+
+ (q?'<h3>저장 전 신호 검사</h3><small>저음 20~250 Hz '+q.low_pct+'% · 중음 500 Hz~4 kHz '+q.mid_pct+'%<br>전체 가청 대역의 에너지 비중입니다. 음악의 완성도를 평가하지 않습니다.</small><small class="warning">'+esc(q.warnings.join(' · '))+'</small>':'')
+}
 function preview(j){
- const running=find(focusJob)||state.jobs.find(x=>x.status==='running');
+ const running=state.jobs.find(x=>x.status==='running')||find(focusJob);
  let msg=running&&running.status!=='done'&&running.status!=='cancelled'?'<div class="status">'+(active(running)?'<i class="spin"></i>':'')+esc(running.stage)+'</div>':'';
  if(!j)return '<div class="stage">'+(msg||'생성한 에셋이 여기에 표시됩니다.')+'</div>';
  const m=typeOf(j.spec.kind),img=m==='image',url='/file/'+j.id;
  return '<div class="stage '+(img?(j.spec.alpha?'check':''):'audio')+'">'+(img?
  '<img src="'+url+'" alt="'+esc(title(j))+'"><button class="zoom" title="크게 보기" data-action="zoom">'+icon('zoom')+'</button>':
- '<div class="audioBox">'+icon(m==='music'?'music':'wave')+'<h2 class="clip">'+esc(title(j))+'</h2><audio controls '+(m==='music'?'loop':'')+' src="'+url+'"></audio></div>')+
+ '<div class="audioBox">'+icon(m==='music'?'music':'wave')+'<h2 class="clip">'+esc(title(j))+'</h2><audio controls '+(m==='music'&&j.meta.music_plan?.loop!==false?'loop':'')+' src="'+url+'"></audio></div>')+
  '<span class="chip">'+icon(img?'image':m==='music'?'music':'wave')+state.kinds[j.spec.kind]+'</span></div>'+
  '<div class="infobar"><div class="info"><h2>'+esc(title(j))+'</h2><small>'+size(j)+' &nbsp; · &nbsp; '+ext(j)+' &nbsp; · &nbsp; '+(j.size/1048576<1?Math.ceil(j.size/1024)+' KB':(j.size/1048576).toFixed(2)+' MB')+(audioModel(j)?' · '+audioModel(j):'')+'</small></div>'+
- '<div class="toolset"><button class="use" data-action="load" title="설정 불러오기">'+icon('sliders')+'<span>설정 불러오기</span></button><button data-action="redo" title="새 시드로 재생성">'+icon('redo')+'</button><button data-action="info" title="생성 정보">'+icon('info')+'</button><a href="'+url+'" download="'+esc(j.file.split('\\').pop())+'" title="다운로드">'+icon('download')+'</a></div></div>'+msg
+ '<div class="toolset"><button class="use" data-action="load" title="설정 불러오기">'+icon('sliders')+'<span>설정 불러오기</span></button><button data-action="redo" title="새 시드로 재생성">'+icon('redo')+'</button><button data-action="info" title="생성 정보">'+icon('info')+'</button><a href="'+url+'" download="'+esc(j.file.split('\\').pop())+'" title="다운로드">'+icon('download')+'</a></div></div>'+musicResult(j)+msg
 }
 function gallery(){
  const term=val('search').toLowerCase(),filter=val('filter');
@@ -130,12 +211,25 @@ function draw(){
  $('health').innerHTML='<i class="dot '+(h.comfy&&h.gemma?'ok':'')+'"></i>'+esc(h.gpu||'연결 확인 중');
  $('badge').textContent=n||'';
  $('folder').innerHTML=icon('folder')+'<span class="clip">'+esc(state.root.split('\\').pop())+'</span>'+icon('right');$('folder').title=state.root;
- const j=find(selected),r=find(focusJob)||state.jobs.find(x=>x.status==='running'),hash=[selected,r?.stage,r?.status].join('|');
- if(hash!==lastView){$('preview').innerHTML=preview(j);lastView=hash}
+ const j=find(selected),r=state.jobs.find(x=>x.status==='running')||find(focusJob),hash=[selected,r?.stage,r?.status,j?.comparison&&done().filter(x=>x.comparison===j.comparison).length].join('|');
+ if(hash!==lastView){
+  const el=$('preview').querySelector('audio');
+  const keep=el&&el.getAttribute('src')==='/file/'+selected;
+  const template=document.createElement('template');template.innerHTML=preview(j);
+  if(keep){
+   template.content.querySelector('.stage').remove();
+   while($('preview').children.length>1)$('preview').lastElementChild.remove();
+   $('preview').append(template.content)
+  }else $('preview').replaceChildren(template.content);
+  lastView=hash
+ }
  const list=state.jobs.map(j=>j.id+j.stage).join('')+selected+mode+JSON.stringify(state.presets);
  if(list===lastList)return;
  lastList=list;
- $('recent').innerHTML=latestByKind().map(x=>'<button data-select="'+x.id+'" title="'+esc(title(x))+'">'+thumb(x)+'</button>').join('')||'<small>생성 기록 없음</small>';
+ $('recent').classList.toggle('musicList',mode==='music');
+ $('recent').innerHTML=(mode==='music'?done().filter(x=>typeOf(x.spec.kind)==='music').slice(0,6).map(x=>
+ '<button class="take '+(x.id===selected?'playing':'')+'" data-select="'+x.id+'" title="'+esc(title(x))+'">'+icon('music')+'<div><b class="clip">'+esc(title(x))+'</b><small>'+esc(x.meta.music_plan?planned(x):audioModel(x))+' · '+size(x)+' · '+esc(x.created.slice(11,16))+'</small></div></button>').join(''):
+ latestByKind().map(x=>'<button data-select="'+x.id+'" title="'+esc(title(x))+'">'+thumb(x)+'</button>').join(''))||'<small>생성 기록 없음</small>';
  if(tab==='library')gallery();
  if(tab==='queue')$('other').innerHTML=state.jobs.map(x=>'<div class="entry panel"><div class="info"><h3 class="clip">'+esc(title(x))+'</h3><small>'+state.kinds[x.spec.kind]+' · '+x.created+' · '+esc(x.stage)+'</small></div>'+
  (x.status==='queued'?'<button class="secondary" data-cancel="'+x.id+'">취소</button>':x.status==='done'?'<button class="secondary" data-select="'+x.id+'">열기</button>':x.status==='running'?'<i class="spin"></i>':'<button class="secondary" data-retry="'+x.id+'">다시 시도</button>')+'</div>').join('')||'아직 작업이 없습니다.';
@@ -163,12 +257,13 @@ async function refresh(){
   const initial=!state;state=await api('state');
   if(initial){
    $('style').innerHTML=opts(state.styles.map(s=>[s,s]));
-   selected=done().find(j=>j.spec.kind==='background')?.id||done()[0]?.id;
-   setup('background');navigate('studio');
+   const music=location.hash==='#music';
+   selected=done().find(j=>music?typeOf(j.spec.kind)==='music':j.spec.kind==='background')?.id||(!music?done()[0]?.id:undefined);
+   setup(music?'music':'background');navigate('studio');
   }
   const job=find(focusJob);
   if(job?.status==='done'){
-   if(mode===typeOf(job.spec.kind))selected=job.id;
+   if(mode===typeOf(job.spec.kind)&&$('preview').querySelector('audio')?.paused!==false)selected=job.id;
    toast('저장 완료 · '+state.kinds[job.spec.kind]);focusJob=null
   }
   draw()
@@ -195,10 +290,14 @@ $('editor').onsubmit=async e=>{
  try{await submit(spec())}catch(err){toast(err.message)}finally{$('generate').disabled=false}
 };
 $('kind').onchange=()=>{
+ if(mode==='music'){changed();return}
  const p=val('prompt'),isExample=Object.values(examples).includes(p);
  setup(val('kind'),{prompt:isExample?undefined:p,ai:$('ai').checked});
 };
 $('editor').oninput=changed;
+$('musicModel').onchange=changed;
+$('compare').onchange=changed;
+$('planner').onchange=changed;
 $('health').onclick=()=>state&&settings();
 document.addEventListener('click',async e=>{
  const b=e.target.closest('button');if(!b||!state)return;
@@ -206,6 +305,12 @@ document.addEventListener('click',async e=>{
  try{
   if(d.tab)navigate(d.tab);
   if(d.mode&&d.mode!==mode)choose(d.mode);
+  if(d.switch){
+   const from=$('preview').querySelector('audio'),at=from.currentTime,playing=!from.paused;
+   from.pause();selected=d.switch;draw();
+   const to=$('preview').querySelector('audio');to.currentTime=at;
+   if(playing)await to.play();
+  }
   if(d.select){
    const x=find(d.select);if(typeOf(x.spec.kind)!==mode)choose(typeOf(x.spec.kind),x.id);
    selected=x.id;navigate('studio');if(innerWidth<741)$('preview').scrollIntoView({behavior:'smooth'})
@@ -219,10 +324,12 @@ document.addEventListener('click',async e=>{
    case 'plus':count(qty+1);break;
    case 'close':close();break;
    case 'example':set('prompt',examples[val('kind')]);changed();break;
+   case 'editPlan':$('more').open=true;$('bpm').focus();break;
    case 'zoom':dialog(title(j),'<img class="check" src="/file/'+j.id+'" alt="'+esc(title(j))+'">',true);break;
    case 'info':{
     const data=await api('jobs/'+j.id);
-    dialog('생성 정보','<h3>'+esc(state.kinds[j.spec.kind])+' · '+j.created+'</h3><p>'+esc(j.spec.prompt)+'</p><small>시드 '+j.spec.seed+' · '+(j.spec.ai?'Gemma 4 · ':'')+(j.meta.width?'SDXL 1.0':data.details.model?'Stable Audio 3 '+(typeOf(j.spec.kind)==='music'?'Music':'SFX'):'기존 로컬 합성')+'</small><p>'+esc(data.details.workflow?.['2'].inputs.text||data.details.prompt||JSON.stringify(data.details.plan))+'</p><small>'+esc(j.file)+'</small><button class="secondary" data-action="reveal">저장 폴더 열기</button>');break}
+    const applied=data.details.workflow?.['2'].inputs.text||data.details.prompt||JSON.stringify(data.details.plan);
+    dialog('생성 정보','<h3>'+esc(state.kinds[j.spec.kind])+' · '+j.created+'</h3><p>'+esc(j.spec.prompt)+'</p><small>시드 '+j.spec.seed+' · '+((data.details.translated??j.spec.ai)?'Gemma 4 · ':'')+(j.meta.width?'SDXL 1.0':audioModel(j))+'</small>'+(applied&&applied!==j.spec.prompt?'<p>'+esc(applied)+'</p>':'')+musicDetails(data)+'<small>'+esc(j.file)+'</small><button class="secondary" data-action="reveal">저장 폴더 열기</button>');break}
    case 'load':setup(j.spec.kind,j.spec);toast('시드를 포함한 설정을 불러왔습니다.');break;
    case 'redo':await submit({...j.spec,seed:null,count:1});break;
    case 'save':dialog('프리셋 저장','<input id="name" maxlength="48" placeholder="프리셋 이름"><button class="primary" data-action="store">저장</button>');$('name').focus();break;

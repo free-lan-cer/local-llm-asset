@@ -4,7 +4,7 @@ import uuid
 import json
 import random
 from typing import Literal
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, model_validator
 from PIL import Image, ImageOps
 import numpy as np
 from scipy import ndimage
@@ -29,13 +29,14 @@ STYLES = {
  '수채화':'watercolor illustration, delicate brush strokes, pastel colors, paper texture',
  '직접 설정':''
 }
-AUDIO = {'attack':'공격','magic':'마법','explosion':'폭발','theme':'메인 테마','battle':'전투','boss':'보스전'}
+MUSIC = {'music':'음악','theme':'메인 테마','battle':'전투','boss':'보스전'}
+AUDIO = {'attack':'공격','magic':'마법','explosion':'폭발',**MUSIC}
 NEG = 'text, logo, watermark, signature, blurry, low quality, border'
 
 
 class Spec(BaseModel):
     model_config = ConfigDict(extra='forbid',str_strip_whitespace=True)
-    kind: Literal['character','sprite','icon','effect','background','ui','attack','magic','explosion','theme','battle','boss']
+    kind: Literal['character','sprite','icon','effect','background','ui','attack','magic','explosion','music','theme','battle','boss']
     prompt: str = Field(min_length=1,max_length=1200)
     style: str = Field(default='판타지 일러스트',max_length=320)
     negative: str = Field(default=NEG,max_length=600)
@@ -49,9 +50,37 @@ class Spec(BaseModel):
     format: Literal['png','webp'] = 'png'
     duration: float = Field(default=2,ge=0.2,le=10)
     bars: Literal[4,8,16,32] = 8
-    music_seconds: float | None = Field(default=None,ge=10,le=180)
-    bpm: int | None = Field(default=None,ge=55,le=200)
+    music_seconds: float | None = Field(default=None,ge=10,le=600)
+    bpm: int | None = Field(default=None,ge=30,le=300)
     sound: Literal['wav','ogg'] = 'wav'
+    music_model: Literal['ace_step_15','ace_step_15_xl_sft','stable_audio'] = 'stable_audio'
+    music_planner: bool = True
+    music_compare: bool = False
+    keyscale: str = Field(default='',pattern=r'^$|^[A-G](#|b)? (major|minor)$')
+    meter: Literal['','2','3','4','6'] = ''
+    structure: str = Field(default='',max_length=800)
+    loop_mode: Literal['auto','on','off'] = 'auto'
+    music_cfg: float = Field(default=3.5,ge=1,le=10)
+    music_steps: int = Field(default=50,ge=20,le=80)
+    music_temperature: float = Field(default=.85,ge=.1,le=1.5)
+
+    @model_validator(mode='before')
+    @classmethod
+    def music_defaults(cls, data):
+        if isinstance(data,dict) and data.get('kind') in MUSIC:
+            return {'music_model':'ace_step_15_xl_sft','ai':False,**data}
+        return data
+
+    @model_validator(mode='after')
+    def check_music_duration(self):
+        if self.music_compare and (self.kind not in MUSIC or self.music_model=='stable_audio' or self.count!=2):
+            raise ValueError('두 방식 비교는 ACE-Step 음악 2곡에만 적용할 수 있습니다.')
+        if self.kind in MUSIC and self.music_model == 'stable_audio' and self.music_seconds is not None and self.music_seconds > 380:
+            raise ValueError('Stable Audio 3 Medium은 최대 380초까지 지원합니다.')
+        if self.kind in MUSIC and self.music_model.startswith('ace_step_15'):
+            from music_plan import make_plan
+            make_plan(self.model_dump())
+        return self
 
 
 def cutout(image, light):
@@ -100,13 +129,26 @@ def picture(d, path, update):
 
 def new_job(spec, root):
     d = spec.model_dump()
-    if d['kind'] in ('theme','battle','boss') and d['music_seconds'] is None and 'bars' not in spec.model_fields_set:
+    if d['kind'] in MUSIC and d['music_seconds'] is None and 'bars' not in spec.model_fields_set:
         d['music_seconds'] = 120
     d['count'] = 1
     if d['seed'] is None:
         d['seed'] = random.randrange(2147483648)
     return dict(id=uuid.uuid4().hex[:16],spec=d,created=time.strftime('%Y-%m-%d %H:%M:%S'),
                 root=str(root),status='queued',stage='대기 중')
+
+
+def batch_jobs(spec, root):
+    first = new_job(spec, root)
+    for i in range(spec.count):
+        job = new_job(spec, root) if i else first
+        if spec.music_compare:
+            # Save each job as independently reproducible with the same noise seed.
+            job['spec'].update(seed=first['spec']['seed'], music_compare=False, music_planner=i==0)
+            job['comparison'] = first['id']
+        elif spec.seed is not None:
+            job['spec']['seed'] = (spec.seed+i)%2147483648
+        yield job
 
 
 def create(job, update):
@@ -122,7 +164,10 @@ def create(job, update):
     if k in TYPES:
         details = picture(d,tmp,update)
     else:
-        from neural_audio import sound
+        if k in MUSIC and d['music_model'] in ('ace_step_15','ace_step_15_xl_sft'):
+            from ace_audio import sound
+        else:
+            from neural_audio import sound
         details = sound(d,tmp,update)
     with dest.open('xb') as f:
         f.write(tmp.read_bytes())
