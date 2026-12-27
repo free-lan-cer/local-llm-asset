@@ -30,9 +30,11 @@
 </div>
 <input id="custom" placeholder="화풍 설명 (영어 권장)" maxlength="320">
 <div><div class="line"><label for="prompt">프롬프트</label><button type="button" class="small" data-action="example" title="예시 프롬프트"><i data-i="dice"></i>예시</button></div>
-<textarea id="prompt" maxlength="1200" rows="4" required placeholder="만들고 싶은 에셋을 설명해 주세요."></textarea>
+<textarea id="prompt" maxlength="4000" rows="4" required placeholder="만들고 싶은 에셋을 설명해 주세요."></textarea>
 <div class="line under" id="promptTools"><label class="toggle" id="aiLabel"><input type="checkbox" id="ai" checked><span></span><span id="helper"></span></label><span id="chars"></span></div></div>
-<div id="lyricsLabel" hidden><div class="line"><label for="lyrics">가사</label><button type="button" class="small" id="writeLyrics">가사 만들기</button></div><textarea id="lyrics" rows="5" maxlength="3500" placeholder="직접 입력하거나 프롬프트로 가사를 만들어 보세요."></textarea></div>
+<div id="lyricsLabel" hidden><div class="line"><label for="lyrics">가사</label><button type="button" class="small" id="writeLyrics">가사 만들기</button></div>
+<textarea id="lyrics" rows="5" maxlength="12000" aria-describedby="lyricChars" placeholder="직접 입력하거나 프롬프트로 가사를 만들어 보세요."></textarea>
+<div class="line under"><span id="lyricPace"></span><span id="lyricChars"></span></div></div>
 <div id="musicLength" class="row" hidden>
 <label>길이 (초)<input id="musicSeconds" type="number" min="10" max="600" step="1" required value="120"></label>
 <label id="loopLabel" class="toggle"><input type="checkbox" id="loop"><span></span>게임용 반복 재생</label>

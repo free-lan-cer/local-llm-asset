@@ -93,13 +93,16 @@ def graph_for(spec, prompt, seconds, extra_seconds=0, seed_offset=0):
     }
 
 
-def render(graph):
+def wait_for_engine():
     for _ in range(90):
         if engine.available(engine.COMFY + '/system_stats'):
-            break
+            return
         time.sleep(1)
-    else:
-        raise RuntimeError('ComfyUI 연결 실패')
+    raise RuntimeError('ComfyUI 연결 실패')
+
+
+def render(graph, *, diagnostics=None):
+    wait_for_engine()
     pid = engine.call(engine.COMFY + '/prompt', {'prompt': graph}, timeout=30)['prompt_id']
     deadline = time.monotonic() + 1800
     while time.monotonic() < deadline:
@@ -111,7 +114,12 @@ def render(graph):
             time.sleep(1)
             continue
         if history:
-            entries = history.get('outputs', {}).get('7', {}).get('audio', [])
+            outputs = history.get('outputs', {})
+            if diagnostics is not None:
+                for result in outputs.values():
+                    if 'plan_check' in result:
+                        diagnostics['plan_check'] = result['plan_check']
+            entries = outputs.get('7', {}).get('audio', [])
             if not entries:
                 messages = history.get('status', {}).get('messages', [])
                 raise RuntimeError(next((msg.get('exception_message') for kind, msg in messages

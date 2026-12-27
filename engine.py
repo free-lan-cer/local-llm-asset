@@ -41,17 +41,25 @@ def available(url):
 def start_comfy():
     if available(COMFY+'/system_stats'):
         return
+    # Install only our project-owned node in the managed, offline runtime.
+    node = ROOT/'assetforge_ace.py'
+    installed = RUN/'ComfyUI'/'custom_nodes'/node.name
+    source = node.read_bytes()
+    if not installed.exists() or installed.read_bytes() != source:
+        temp = installed.with_suffix('.tmp')
+        temp.write_bytes(source)
+        temp.replace(installed)
     env = dict(os.environ, HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1',
                HF_HUB_DISABLE_TELEMETRY='1', PYTHONUTF8='1')
     with open(RUN/'comfy.log', 'ab') as log:
         return subprocess.Popen([sys.executable, '-u', 'main.py', '--listen', '127.0.0.1',
                                  '--port', '8188', '--offline', '--disable-all-custom-nodes',
-                                 '--disable-auto-launch', '--disable-metadata'],
+                                 '--whitelist-custom-nodes', node.name, '--disable-auto-launch', '--disable-metadata'],
                                 cwd=RUN/'ComfyUI', env=env, stdout=log, stderr=log,
                                 stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
 
 
-def gemma(prompt, instruction, schema, seed):
+def gemma(prompt, instruction, schema, seed, *, context=3072, output_tokens=640):
     if not any(m['name']==MODEL for m in available(OLLAMA+'/api/tags').get('models', [])):
         raise RuntimeError('Ollama에서 gemma4:e4b를 찾을 수 없습니다. Ollama를 실행하거나 Gemma 옵션을 꺼 주세요.')
     if available(COMFY+'/system_stats'):
@@ -59,7 +67,7 @@ def gemma(prompt, instruction, schema, seed):
         time.sleep(1)
     result = call(OLLAMA+'/api/chat', {
         'model': MODEL, 'stream': False, 'think': False, 'keep_alive': 0,
-        'options': {'num_ctx': 3072, 'temperature': 0.55, 'seed': seed, 'num_predict': 640},
+        'options': {'num_ctx': context, 'temperature': 0.55, 'seed': seed, 'num_predict': output_tokens},
         'format': schema, 'messages': [{'role':'system', 'content':instruction},
                                       {'role':'user','content':prompt}]
     }, timeout=240)

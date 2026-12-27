@@ -32,12 +32,13 @@ STYLES = {
 MUSIC = {'music':'음악','theme':'메인 테마','battle':'전투','boss':'보스전'}
 AUDIO = {'attack':'공격','magic':'마법','explosion':'폭발',**MUSIC}
 NEG = 'text, logo, watermark, signature, blurry, low quality, border'
+MAX_LYRICS = 12000
 
 
 class Spec(BaseModel):
     model_config = ConfigDict(extra='forbid',str_strip_whitespace=True)
     kind: Literal['character','sprite','icon','effect','background','ui','attack','magic','explosion','music','theme','battle','boss']
-    prompt: str = Field(min_length=1,max_length=1200)
+    prompt: str = Field(min_length=1,max_length=4000)
     style: str = Field(default='판타지 일러스트',max_length=320)
     negative: str = Field(default=NEG,max_length=600)
     seed: int | None = Field(default=None,ge=0,le=2147483647)
@@ -55,14 +56,14 @@ class Spec(BaseModel):
     sound: Literal['wav','ogg'] = 'wav'
     music_model: Literal['ace_step_15','ace_step_15_xl_sft','stable_audio'] = 'stable_audio'
     music_planner: bool = True
-    lyrics: str = Field(default='',max_length=3500)
+    lyrics: str = Field(default='',max_length=MAX_LYRICS)
     music_master: bool = False
     music_compare: bool = False
     keyscale: str = Field(default='',pattern=r'^$|^[A-G](#|b)? (major|minor)$')
     meter: Literal['','2','3','4','6'] = ''
     structure: str = Field(default='',max_length=800)
     loop_mode: Literal['auto','on','off'] = 'auto'
-    music_cfg: float = Field(default=3.5,ge=1,le=10)
+    music_cfg: float = Field(default=7.0,ge=1,le=10)
     music_steps: int = Field(default=50,ge=20,le=80)
     music_temperature: float = Field(default=.85,ge=.1,le=1.5)
 
@@ -82,7 +83,10 @@ class Spec(BaseModel):
         if self.kind in MUSIC and self.music_model == 'stable_audio' and self.music_seconds is not None and self.music_seconds > 380:
             raise ValueError('Stable Audio 3 Medium은 최대 380초까지 지원합니다.')
         if self.kind in MUSIC and self.music_model.startswith('ace_step_15'):
-            from music_plan import make_plan
+            from music_plan import make_plan, prefer_direct_instrumental
+            if ('music_planner' not in self.model_fields_set and self.music_model=='ace_step_15_xl_sft'
+                    and not self.lyrics and prefer_direct_instrumental(self.prompt)):
+                self.music_planner = False
             make_plan(self.model_dump())
         return self
 

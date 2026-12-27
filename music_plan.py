@@ -1,4 +1,4 @@
-"""Resolve ACE controls without rewriting a music caption or invoking an LLM."""
+"""Resolve ACE controls and instrumental arrangement hints locally."""
 import math
 import re
 
@@ -24,6 +24,13 @@ FILTERED = re.compile(r'\blo[- ]?fi\b|muffled|low[- ]?pass|band[- ]?limited|bitc
 VINTAGE_MIDI = re.compile(r'\b(?:midi|rompler|sound[ -]?canvas)\b|미디', re.I)
 BRIGHT_ATTACK = re.compile(r'\b(?:crisp|punchy|bright|piercing|sparkling|brilliant)\b|선명|또렷|쨍한', re.I)
 ATTACK_SOURCE = re.compile(r'\b(?:piano|trumpet|brass|snare|drums?|cymbals?|hi[- ]?hats?)\b|피아노|트럼펫|브라스|스네어|드럼|심벌', re.I)
+EUROBEAT = re.compile(r'\beuro[ -]?beat\b|유로\s*비트|ユーロビート', re.I)
+
+
+def wants_eurobeat(text):
+    return any(not re.search(r'\b(?:no|without|avoid|exclude)\s+$', text[:m.start()], re.I)
+               and not re.match(r'\s*(?:제외|없이|금지|は不要|なし)', text[m.end():])
+               for m in EUROBEAT.finditer(text))
 
 
 def expects_bright_attacks(text):
@@ -33,7 +40,37 @@ def expects_bright_attacks(text):
 def expects_melodic_changes(text):
     movement = re.search(r'arpeggio|counterpoint|call[- ]and[- ]response|piano runs|melodic variation|속주|대위|아르페지오|선율 변화', text, re.I)
     sustained = re.search(r'\b(?:drone|pedal tone|single note|ostinato)\b|드론|지속음', text, re.I)
-    return bool(movement and not sustained)
+    return bool((movement or wants_eurobeat(text)) and not sustained)
+
+
+def prefer_direct_instrumental(text):
+    """The planner often locks onto a short figure in dense arcade scores."""
+    arcade = re.search(r'bullet[ -]?hell|arcade|doujin|탄막|아케이드|동인', text, re.I)
+    return bool((arcade or VINTAGE_MIDI.search(text) or wants_eurobeat(text))
+                and expects_melodic_changes(text))
+
+
+def instrumental_sections(first, second, text, loop, seconds, immediate):
+    """Give contrasting parts different roles, leaving melody and timing to ACE."""
+    drums = ''
+    if re.search(r'acoustic drums|어쿠스틱\s*드럼', text, re.I):
+        drums = 'acoustic drums'
+    elif re.search(r'\bdrums?\b|드럼', text, re.I):
+        drums = 'drums'
+    bass = re.search(r'melodic (?:electric )?bass|선율적(?:인)? 베이스|멜로딕 베이스', text, re.I)
+    rhythm = ', '.join(name for name in ('melodic bass' if bass else '', drums) if name)
+    backing = ', ' + rhythm if rhythm else ''
+    labels = [('Theme' if immediate else 'Intro') + ' - ' + first + ' lead' + backing,
+              'Verse - ' + second + ' melody, short ' + first + ' answers',
+              'Chorus - ' + first + ' and ' + second + ' in harmony' + backing]
+    if seconds >= 120:
+        labels.extend(['Breakdown - softer ' + first + ' solo, sparse accompaniment',
+                       'Build - ' + second + ' returns, rising intensity' + backing])
+    labels.extend(['Bridge - new harmonic progression, ' + first + ' and ' + second + ' trade phrases',
+                   'Final Chorus - main theme in a higher register, full ensemble'])
+    if loop:
+        labels.append('Turnaround - lead back to the opening phrase')
+    return labels
 
 
 def render_caption(text):
@@ -85,7 +122,7 @@ def tonality(text):
     return 'C major', 'default'
 
 
-def sections(text, override, loop, seconds):
+def section_labels(text, override, loop, seconds):
     """Section labels are conditioning hints. Never supply prose as sung lyrics."""
     if override:
         if SECTION.sub('', override).strip():
@@ -104,19 +141,46 @@ def sections(text, override, loop, seconds):
         climax = re.search(r'climax|crescendo|build.up|고조|클라이맥스|절정', text, re.I)
         if first and (second or climax) and not re.search(r'ambient|drone|앰비언트|드론', text, re.I):
             opening = 'Main Theme' if re.search(r'no intro|immediate|도입 없이',text,re.I) else 'Intro'
+            if second and seconds >= 80 and expects_melodic_changes(text):
+                return instrumental_sections(first, second, text, loop, seconds, opening=='Main Theme')
             drums = re.search(r'acoustic drums|어쿠스틱\s*드럼', text, re.I)
             bass = re.search(r'melodic bass|선율적(?:인)? 베이스|멜로딕 베이스', text, re.I)
             runs = first=='piano' and re.search(r'cascading piano|piano runs|피아노 속주', text, re.I)
             lead = 'cascading piano runs' if runs else first
             labels = [opening+' - '+lead+(', acoustic drums' if drums else ''),
-                      'Main Theme'+(' - '+second+' lead' if second else '')+(', melodic bass' if bass else '')]
+                      ('Response' if opening=='Main Theme' else 'Main Theme')+
+                      (' - '+second+' lead' if second else '')+(', melodic bass' if bass else '')]
             if seconds >= 55:
                 labels.append('Bridge - '+first+' variation')
             if climax:
                 labels.append('Climax - '+first+(' and '+second if second else '')+(', full drums' if drums else ''))
             if loop:
                 labels.append('Return to main theme')
+    return labels
+
+
+def sections(text, override, loop, seconds):
+    labels = section_labels(text, override, loop, seconds)
     return '\n\n'.join(['[Instrumental]']+['['+s+']' for s in labels])
+
+
+def label_stanzas(lyrics):
+    """Give unlabelled stanzas roles without changing their words or spacing."""
+    if SECTION.search(lyrics):
+        return lyrics
+    parts = re.split(r'((?:\r?\n[ \t]*){2,})', lyrics)
+    if len(parts) < 3 or len(parts) > 63:
+        return '[Verse]\n' + lyrics
+    stanzas = [' '.join(s.split()).casefold() for s in parts[::2]]
+    verse = 0
+    for index, stanza in enumerate(stanzas):
+        if stanzas.count(stanza) > 1:
+            tag = 'Chorus'
+        else:
+            verse += 1
+            tag = f'Verse {verse}'
+        parts[index*2] = f'[{tag}]\n' + parts[index*2]
+    return ''.join(parts)
 
 
 def make_plan(spec):
@@ -138,19 +202,19 @@ def make_plan(spec):
         loop = loop == 'on'
     # Reserve real music for a transition without shortening the requested export.
     render_seconds = min(600, math.ceil(seconds)+(max(5, math.ceil(seconds*.05)) if loop else 0))
-    lyrics = spec.get('lyrics','').strip()
+    lyrics = re.sub(r'\\[ \t]*(?=\r?$)', '', spec.get('lyrics',''), flags=re.M).strip()
     language = 'unknown'
     if lyrics:
-        if re.search(r'[가-힣]',lyrics):
+        words = SECTION.sub('', lyrics)
+        if re.search(r'[가-힣]',words):
             language = 'ko'
-        elif re.search(r'[ぁ-ヿ]',lyrics):
+        elif re.search(r'[ぁ-ヿ]',words):
             language = 'ja'
-        elif re.search(r'[一-鿿]',lyrics):
+        elif re.search(r'[一-鿿]',words):
             language = 'zh'
-        elif re.search(r'[a-zA-Z]',lyrics):
+        elif re.search(r'[a-zA-Z]',words):
             language = 'en'
-        if not SECTION.search(lyrics):
-            lyrics = '[Verse]\n'+lyrics
+        lyrics = label_stanzas(lyrics)
     else:
         lyrics = sections(text, spec.get('structure',''), loop, seconds)
     return dict(bpm=bpm, bpm_source=tempo_from, keyscale=key, key_source=key_from,

@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 import engine
 import resources
 import avatar
-from assets import STATE, DEFAULT, TYPES, AUDIO, MUSIC, STYLES, NEG, Spec, new_job, batch_jobs, create
+from assets import STATE, DEFAULT, TYPES, AUDIO, MUSIC, STYLES, NEG, MAX_LYRICS, Spec, new_job, batch_jobs, create
 
 HOST = '127.0.0.1'
 PORT = 8765
@@ -112,12 +112,12 @@ def post(route,data):
                 'Use short lines with [Verse] and [Chorus] tags. Fit the duration. '
                 'Use no existing songs, quotations or commentary. Return JSON with lyrics.',
                 {'type':'object','properties':{'lyrics':{'type':'string'}},'required':['lyrics']},
-                spec.seed or 0)
+                spec.seed or 0, context=8192, output_tokens=2048)
         finally:
             with lock:
                 writing_lyrics = False
         lyrics = result['lyrics'].strip()
-        if not lyrics or len(lyrics)>3500:
+        if not lyrics or len(lyrics)>MAX_LYRICS:
             raise ValueError('가사 길이를 확인해 주세요.')
         return {'lyrics':lyrics}
     if route=='/api/music-plan':
@@ -269,7 +269,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         length = int(self.headers.get('Content-Length','0'))
-        if not self.valid() or self.headers.get_content_type()!='application/json' or length>32000:
+        if not self.valid() or self.headers.get_content_type()!='application/json' or not 0 < length <= 256*1024:
             return self.send({},403)
         try:
             self.send(post(self.path,json.loads(self.rfile.read(length))))

@@ -170,7 +170,7 @@ dialog img{max-height:75vh;max-width:84vw;display:block}
 #sampleNote{font-size:12px;word-break:keep-all;margin-top:-10px}
 #writeLyrics{color:#c7b2ff}
 #promptTools{justify-content:space-between}
-#chars{margin-left:auto}
+#chars,#lyricChars{margin-left:auto}
 .tags{display:flex;gap:6px;flex-wrap:wrap}
 .tags span{font-size:12px;line-height:1.55;background:#372c4f;color:#d9c5ff;border-radius:6px;padding:3px 7px}
 .musicResult{padding:0 20px 18px}

@@ -43,6 +43,12 @@ let state,tab='studio',mode='image',selected,focusJob,lastView='',lastList='',ti
 const drafts={};
 const find=id=>state.jobs.find(j=>j.id===id);
 const done=()=>state.jobs.filter(j=>j.status==='done');
+const compareIds=new URLSearchParams(location.search).getAll('compare');
+function comparisonPair(){
+ if(compareIds.length!==2||compareIds[0]===compareIds[1])return [];
+ const pair=compareIds.map(find);
+ return pair.every(j=>j?.status==='done'&&j.meta.music_plan)?pair:[]
+}
 function latestByKind(){
  const seen=new Set();
  return done().filter(j=>{const k=j.spec.kind;if(typeOf(k)!==mode||seen.has(k))return false;seen.add(k);return true})
@@ -74,7 +80,13 @@ function count(n){
 }
 function changed(){
  const music=mode==='music';
- $('chars').textContent=val('prompt').length+' / 1200';
+ $('chars').textContent=val('prompt').length+' / '+$('prompt').maxLength;
+ $('lyricChars').textContent=val('lyrics').length+' / '+$('lyrics').maxLength;
+ if(music&&song){
+  const lines=val('lyrics').replace(/\[[^\]\n]*\]/g,'').split('\n').filter(line=>line.replace(/\\\s*$/,'').trim()).length;
+  const seconds=+val('musicSeconds');
+  $('lyricPace').textContent=lines&&seconds>0?lines+'행 · 간주 포함 평균 '+(seconds/lines).toFixed(1)+'초/행':''
+ }
  $('helper').textContent=$('ai').checked?'Gemma로 프롬프트 다듬기':'원문 사용 · 영어 권장';
  show('typeRow',!music);show('musicHeader',music);show('assetSize',!music);
  show('more',!music);show('aiLabel',!music);show('musicLength',music);
@@ -145,26 +157,37 @@ function thumb(j){
 function musicResult(j){
  const p=j.meta.music_plan,q=j.meta.quality;
  if(!p)return '';
- const other=done().find(x=>x.id===j.variant_of||x.variant_of===j.id||
+ const pair=comparisonPair(),index=pair.indexOf(j);
+ const other=index>=0?pair[1-index]:done().find(x=>x.id===j.variant_of||x.variant_of===j.id||
   (j.comparison&&x.comparison===j.comparison&&x.id!==j.id));
- const alternate='<button class="secondary" data-action="alternate">같은 시드로 다른 편곡 생성</button>';
- const badges=[j.spec.lyrics?'노래':'배경음악',p.bpm+' BPM'];
+ const alternate=q?.limited_highs||q?.concentrated_pitches||q?.static_tone?
+  '<button class="secondary" data-action="alternate">같은 시드로 다른 편곡 생성</button>':'';
+ const badges=[j.spec.lyrics?'노래':'배경음악','설정 '+p.bpm+' BPM'];
+ if(index>=0)badges.unshift(index===0?'버전 A':'버전 B');
+ const switchText=index>=0?(index===0?'버전 B 듣기':'버전 A 듣기'):other?planned(other)+' 버전 듣기':'';
  if(j.spec.music_model==='ace_step_15')badges.push('빠른 시안');
  if(q?.crossfade_ms)badges.push('반복 재생');
  return '<div class="musicResult"><div class="line"><div class="tags">'+badges.map(v=>'<span>'+esc(v)+'</span>').join('')+
- '</div>'+(other?'<button class="secondary" data-switch="'+other.id+'">'+planned(other)+' 버전 듣기 '+icon('right')+'</button>':(q?.limited_highs||q?.concentrated_pitches)?alternate:'')+
+ '</div>'+(other?'<button class="secondary" data-switch="'+other.id+'">'+switchText+' '+icon('right')+'</button>':alternate)+
  '</div>'+(q?.warnings?.length?'<small class="warning">'+esc(q.warnings.join(' · '))+'</small>':'')+'</div>'
 }
 function musicDetails(data){
  const p=data.details.music_plan,q=data.details.quality;
  if(!p)return '';
  const g=data.details.audio_workflow['5'].inputs;
- return '<h3>사용한 생성 설정</h3><p>'+esc([p.planner?'1.7B 음악 기획':'직접 생성',p.bpm+' BPM',p.keyscale,meterName(p.timesignature),g.steps+'단계','CFG '+g.cfg].join(' · '))+
- '</p><small>실제 시드 '+data.details.render_seed+' · 모델 출력 '+p.render_seconds+'초'+(q?.crossfade_ms?' · 루프 연결 '+q.crossfade_ms+' ms':'')+'</small><p>'+esc(p.lyrics)+'</p>'+
+ const guidance=data.details.audio_workflow['12']?.class_type==='AssetForgeAceAPG'?'APG ':'CFG ';
+ const check=p.code_check;
+ const retry=check?.alternative_pct!=null?'<small>편곡 초안의 반복률 '+check.primary_pct+'% · 대안 '+check.alternative_pct+'% · '+(check.used_alternative?'대안':'첫 초안')+' 사용</small>':'';
+ return '<h3>사용한 생성 설정</h3><p>'+esc([p.planner?'1.7B 음악 기획':'직접 생성',p.bpm+' BPM',p.keyscale,meterName(p.timesignature),g.steps+'단계',guidance+g.cfg].join(' · '))+
+ '</p><small>실제 시드 '+data.details.render_seed+' · 모델 출력 '+p.render_seconds+'초'+(q?.crossfade_ms?' · 루프 연결 '+q.crossfade_ms+' ms':'')+'</small>'+retry+
+ '<h3>'+(p.section_cues?'구간별 편곡':'곡 구성')+(data.spec.lyrics?'과 가사':'')+'</h3><p>'+esc(p.lyrics)+'</p>'+
  (q?'<h3>저장 전 신호 검사</h3><small>저음 20~250 Hz '+q.low_pct+'% · 중음 500 Hz~4 kHz '+q.mid_pct+'%'+
  (q.air_pct!=null?'<br>고역 4~20 kHz '+q.high_pct+'% · 8~20 kHz '+q.air_pct+'%'+
  (q.before?.air_pct!=null?' (보정 전 '+q.before.air_pct+'%)':''):'')+
- '<br>전체 가청 대역에서 각 대역이 차지하는 에너지 비중입니다.</small><small class="warning">'+esc(q.warnings.join(' · '))+'</small>':'')
+ '<br>전체 가청 대역에서 각 대역이 차지하는 에너지 비중입니다.</small>'+
+ (q.pulse_bpms?.length?'<small>오디오에서 검출한 박동 후보 '+esc(q.pulse_bpms.join(' · '))+' BPM<br>반박과 두 배 박자가 함께 잡힐 수 있습니다.</small>':'')+
+ (q.section_change_pct!=null?'<small>10초 구간 사이의 대역별 에너지 분포 변화 평균 '+q.section_change_pct+'%<br>세 음높이에 가장 강한 주파수가 모인 구간 '+q.top_three_pitch_pct+'%</small>':'')+
+ '<small class="warning">'+esc(q.warnings.join(' · '))+'</small>':'')
 }
 function preview(j){
  const running=state.jobs.find(x=>x.status==='running')||find(focusJob);
@@ -236,8 +259,9 @@ async function refresh(){
   if(initial){
    $('style').innerHTML=opts(state.styles.map(s=>[s,s]));
    const music=location.hash==='#music';
-   selected=done().find(j=>music?typeOf(j.spec.kind)==='music':j.spec.kind==='background')?.id||(!music?done()[0]?.id:undefined);
-   setup(music?'music':'background');navigate('studio');
+   const audition=music?comparisonPair()[1]:null;
+   selected=audition?.id||done().find(j=>music?typeOf(j.spec.kind)==='music':j.spec.kind==='background')?.id||(!music?done()[0]?.id:undefined);
+   setup(audition?.spec.kind||(music?'music':'background'),audition?.spec);navigate('studio');
   }
   const job=find(focusJob);
   if(job?.status==='done'){
@@ -287,6 +311,13 @@ $('kind').onchange=()=>{
  setup(val('kind'),{prompt:isExample?undefined:p,ai:$('ai').checked});
 };
 $('editor').oninput=changed;
+$('editor').addEventListener('paste',e=>{
+ const field=e.target;
+ if(!['lyrics','prompt'].includes(field.id)||!e.clipboardData)return;
+ const pasted=e.clipboardData.getData('text/plain').replace(/\r\n?/g,'\n');
+ const remaining=field.maxLength-field.value.length+(field.selectionEnd-field.selectionStart);
+ if(pasted.length>remaining)toast((field.id==='lyrics'?'가사':'프롬프트')+'는 '+field.maxLength+'자까지 입력됩니다. 끝부분을 확인해 주세요.')
+});
 $('health').onclick=()=>state&&settings();
 document.addEventListener('click',async e=>{
  const b=e.target.closest('button');if(!b||!state)return;
@@ -298,7 +329,9 @@ document.addEventListener('click',async e=>{
   if(d.switch){
    const from=$('preview').querySelector('audio'),at=from.currentTime,playing=!from.paused;
    from.pause();selected=d.switch;draw();
-   const to=$('preview').querySelector('audio');to.currentTime=at;
+   const to=$('preview').querySelector('audio');
+   to.volume=from.volume;to.muted=from.muted;to.playbackRate=from.playbackRate;
+   to.currentTime=at<find(selected).meta.seconds?at:0;
    if(playing)await to.play();
   }
   if(d.select){
@@ -322,7 +355,10 @@ document.addEventListener('click',async e=>{
    case 'info':{
     const data=await api('jobs/'+j.id);
     const applied=data.details.workflow?.['2'].inputs.text||data.details.prompt||JSON.stringify(data.details.plan);
-    dialog('생성 정보','<h3>'+esc(state.kinds[j.spec.kind])+' · '+j.created+'</h3><p>'+esc(j.spec.prompt)+'</p><small>시드 '+j.spec.seed+' · '+((data.details.translated??j.spec.ai)?'Gemma 4 · ':'')+(j.meta.width?'SDXL 1.0':audioModel(j))+'</small>'+(applied&&applied!==j.spec.prompt?'<p>'+esc(applied)+'</p>':'')+musicDetails(data)+'<small>'+esc(j.file)+'</small><button class="secondary" data-action="reveal">저장 폴더 열기</button>'+(j.meta.music_plan?'<button class="secondary" data-action="alternate">같은 시드로 다른 편곡 생성</button>':''));break}
+    const arranged=data.details.music_plan?.arrangement==='gemma';
+    const helper=arranged?'Gemma 4 편곡 · ':(data.details.translated??j.spec.ai)?'Gemma 4 · ':'';
+    const caption=applied&&applied!==j.spec.prompt?(arranged?'<h3>ACE-Step에 전달한 설명</h3>':'')+'<p>'+esc(applied)+'</p>':'';
+    dialog('생성 정보','<h3>'+esc(state.kinds[j.spec.kind])+' · '+j.created+'</h3><p>'+esc(j.spec.prompt)+'</p><small>시드 '+j.spec.seed+' · '+helper+(j.meta.width?'SDXL 1.0':audioModel(j))+'</small>'+caption+musicDetails(data)+'<small>'+esc(j.file)+'</small><button class="secondary" data-action="reveal">저장 폴더 열기</button>'+(j.meta.music_plan?'<button class="secondary" data-action="alternate">같은 시드로 다른 편곡 생성</button>':''));break}
    case 'alternate':{
     const result=await api('music-variant',{id:j.id});
     focusJob=result.ids[0];if($('modal').open)close();

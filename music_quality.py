@@ -1,7 +1,7 @@
 """Local stereo signal checks and sample-continuous loop transitions for ACE."""
 import numpy as np
 from scipy.fft import rfft
-from scipy.signal import butter, sosfiltfilt, iirnotch, tf2sos
+from scipy.signal import butter, sosfiltfilt, iirnotch, tf2sos, correlate, find_peaks
 
 
 def energy_blocks(x, rate):
@@ -37,28 +37,65 @@ def export_section(x, rate, seconds, plan):
 
 
 def master(data, rate, raw):
-    """Apply linked stereo EQ with bounded corrections and preserve dynamics."""
-    low, mid = raw['low_pct'], raw['mid_pct']
-    bass_db = -min(9, max(0, (low-30)*.17))
-    presence_db = min(4, max(0, (48-mid)*.1))
+    """Correct excess lows and narrow interference without saturating peaks."""
+    bass_db = -min(4, max(0, (raw['low_pct']-45)*.12))
     def band(freq, kind):
         return sosfiltfilt(butter(2, freq, fs=rate, btype=kind, output='sos'),data,axis=0).astype('float32')
-    data = band(28,'highpass')
+    data = band(22,'highpass')
     if bass_db:
         data += (10**(bass_db/20)-1)*band(220,'lowpass')
-    if presence_db:
-        data += (10**(presence_db/20)-1)*band([600,3900],'bandpass')
     if raw['whistle']:
         data = sosfiltfilt(tf2sos(*iirnotch(15750,45,rate)),data,axis=0).astype('float32')
-    # A soft knee limits isolated peaks without hard clipping.
-    peak = np.max(np.abs(data))
-    if peak < 1e-6:
+    # The caller applies a single linked peak gain after filtering. A nonlinear
+    # per-sample gain would introduce new harmonics in exposed lead instruments.
+    if np.max(np.abs(data)) < 1e-6:
         raise ValueError('보정 후 신호가 너무 약합니다.')
-    data *= 1/peak
-    magnitude = np.max(np.abs(data),axis=1)
-    hot = magnitude > .7
-    data[hot] *= ((.7+.3*np.tanh((magnitude[hot]-.7)/.3))/magnitude[hot])[:,None]
-    return data, dict(bass_db=round(bass_db,1),presence_db=round(presence_db,1))
+    return data, dict(bass_db=round(bass_db,1),presence_db=0)
+
+
+def section_change(bands):
+    """Mean redistribution of spectral energy between adjacent 10s sections."""
+    # One-second Welch frames overlap by half a second. Use the non-overlapping
+    # subset so frames at the section boundary never count in both sections.
+    frames = bands[::2]
+    count = len(frames)//10
+    if count < 3:
+        return None
+    sections = frames[:count*10].reshape(count,10,-1).sum(axis=1)
+    energy = sections.sum(axis=1)
+    active = energy > max(1e-12, energy.max()*.001)
+    pairs = active[1:] & active[:-1]
+    if not pairs.any():
+        return None
+    shares = sections/np.maximum(energy[:,None],1e-12)
+    differences = np.abs(np.diff(shares,axis=0)).sum(axis=1)/2
+    return round(float(differences[pairs].mean()*100),1)
+
+
+def pulse_candidates(data, rate):
+    """Find recurring onset intervals. Half/double-time are both plausible."""
+    # Sample at most five 12s excerpts. Keep the requested tempo out of the
+    # measurement and discard peaks which only occur in one short excerpt.
+    span = 12*rate
+    count = min(5, len(data)//span)
+    if count < 2:
+        return []
+    size, step = rate//20, rate//200
+    window = np.hanning(size).astype('float32')
+    estimates = []
+    for start in np.linspace(0, len(data)-span, count, dtype=int):
+        mono = data[start:start+span].mean(axis=1)
+        frames = np.lib.stride_tricks.sliding_window_view(mono, size)[::step]
+        spectrum = np.log1p(100 * np.abs(rfft(frames*window)))
+        onset = np.maximum(spectrum[2:]-spectrum[:-2], 0).mean(axis=1)
+        onset -= onset.mean()
+        ac = correlate(onset, onset, mode='full')[len(onset)-1:len(onset)+241]
+        estimates.append(ac / max(float(ac[0]), 1e-9))
+    typical = np.median(estimates, axis=0)
+    peaks, _ = find_peaks(typical, height=.2, distance=4)
+    peaks = [i for i in peaks if 50 <= i <= 240]
+    strongest = sorted(peaks, key=lambda i: -typical[i])[:3]
+    return [round(60*rate/(step*int(i)), 1) for i in strongest]
 
 
 def analyze(data, rate, loop_info, *, bright_attacks=False, melodic_changes=False):
@@ -70,6 +107,7 @@ def analyze(data, rate, loop_info, *, bright_attacks=False, melodic_changes=Fals
     window = np.hanning(rate).astype('float32')
     frames = np.lib.stride_tricks.sliding_window_view(data,rate,axis=0)[::rate//2]
     power = np.zeros(rate//2+1)
+    edges = [20,125,250,500,1000,2000,4000,8000,16000,20000]
     levels = []
     peaks = []
     for i in range(0,len(frames),10):
@@ -77,8 +115,7 @@ def analyze(data, rate, loop_info, *, bright_attacks=False, melodic_changes=Fals
         spectrum = (abs(block)**2).sum(axis=1)
         power += spectrum.sum(axis=0)
         peaks.extend(66+spectrum[:,66:1481].argmax(axis=1))
-        levels.append(np.stack([spectrum[:,a:b].sum(axis=1) for a,b in
-                                ((20,20000),(4000,20000),(8000,20000))],axis=1))
+        levels.append(np.add.reduceat(spectrum[:,:edges[-1]],edges[:-1],axis=1))
     total = max(power[20:20000].sum(),1e-12)
     low = round(float(100*power[20:250].sum()/total),1)
     mid = round(float(100*power[500:4000].sum()/total),1)
@@ -86,9 +123,12 @@ def analyze(data, rate, loop_info, *, bright_attacks=False, melodic_changes=Fals
     air = round(float(100*power[8000:20000].sum()/total),3)
     warnings = []
     # Evaluate active seconds so quiet intros and fades cannot trigger a warning.
-    energy, upper, air_band = np.concatenate(levels).T
+    bands = np.concatenate(levels)
+    energy = bands.sum(axis=1)
+    upper = bands[:,edges.index(4000):].sum(axis=1)
+    air_band = bands[:,edges.index(8000):].sum(axis=1)
     audible = energy > max(1e-12, energy.max()*.001)
-    thin = (upper < energy*.0035) & (air_band < energy*.0002)
+    thin = ((upper < energy*.0035) & (air_band < energy*.0002)) | (air_band < energy*.0001)
     limited = bool(bright_attacks and audible.any() and thin[audible].mean() >= .8)
     if limited:
         warnings.append('요청한 밝은 악기 음색에 비해 대부분의 구간에서 고역이 약합니다.')
@@ -99,7 +139,11 @@ def analyze(data, rate, loop_info, *, bright_attacks=False, melodic_changes=Fals
     top_three_pct = round(float(100*counts[-3:].sum()/max(1,len(pitches))),1)
     concentrated = bool(melodic_changes and len(pitches)>=40 and top_three_pct>=85)
     if concentrated:
-        warnings.append(f'활성 구간의 {top_three_pct:g}%에서 가장 강한 음이 세 음높이에 집중됩니다. 요청한 선율 변화를 들어 보세요.')
+        warnings.append('특정 음높이가 곡 전반에 걸쳐 강하게 반복됩니다.')
+    change = section_change(bands)
+    static_tone = bool(melodic_changes and change is not None and change < 4)
+    if static_tone:
+        warnings.append('10초 단위로 비교했을 때 음색 변화가 작습니다.')
     if low > 80 and mid < 12:
         warnings.append('저음이 강하고 중음이 약함')
     whistle = bool(power[15749:15752].sum()/total > .001 and power[15750] > 30*np.median(power[15730:15771]))
@@ -113,4 +157,5 @@ def analyze(data, rate, loop_info, *, bright_attacks=False, melodic_changes=Fals
         warnings.append('루프 안에 1초 이상 조용한 구간이 있음')
     return dict(low_pct=low, mid_pct=mid, high_pct=high, air_pct=air, limited_highs=limited,
                 top_three_pitch_pct=top_three_pct, concentrated_pitches=concentrated,
+                section_change_pct=change, static_tone=static_tone,
                 quiet_tail=tail, warnings=warnings, whistle=whistle, **loop_info)
