@@ -51,14 +51,19 @@ class Spec(BaseModel):
     format: Literal['png','webp'] = 'png'
     duration: float = Field(default=2,ge=0.2,le=10)
     bars: Literal[4,8,16,32] = 8
-    music_seconds: float | None = Field(default=None,ge=10,le=600)
+    music_seconds: float | None = Field(default=None,ge=10,le=engine.ACE_MAX_SECONDS)
     bpm: int | None = Field(default=None,ge=30,le=300)
     sound: Literal['wav','ogg'] = 'wav'
     music_model: Literal['ace_step_15','ace_step_15_xl_sft','stable_audio'] = 'stable_audio'
     music_planner: bool = True
+    music_variation: int = Field(default=1,ge=1,le=2147483647)
     lyrics: str = Field(default='',max_length=MAX_LYRICS)
     music_master: bool = False
     music_compare: bool = False
+    reference_id: str = Field(default='',pattern=r'^$|^[a-f0-9]{32}$')
+    reference_mode: Literal['timbre','cover'] = 'timbre'
+    reference_start: float = Field(default=0,ge=0,le=engine.ACE_MAX_SECONDS-1)
+    reference_strength: float = Field(default=.8,ge=.01,le=1)
     keyscale: str = Field(default='',pattern=r'^$|^[A-G](#|b)? (major|minor)$')
     meter: Literal['','2','3','4','6'] = ''
     structure: str = Field(default='',max_length=800)
@@ -76,6 +81,22 @@ class Spec(BaseModel):
 
     @model_validator(mode='after')
     def check_music_duration(self):
+        if self.reference_id:
+            from music_reference import info
+            if self.kind not in MUSIC or not self.music_model.startswith('ace_step_15'):
+                raise ValueError('참고 음원은 ACE-Step 음악에서만 사용할 수 있습니다.')
+            seconds = info(self.reference_id)['seconds']
+            if self.reference_mode=='cover':
+                if self.music_compare:
+                    raise ValueError('원곡 편곡은 음악 기획 비교를 지원하지 않습니다.')
+                if seconds < 10 or (self.music_seconds or 0) > seconds:
+                    raise ValueError('편곡 길이는 10초 이상, 원곡 길이 이하여야 합니다.')
+                self.music_seconds = self.music_seconds or seconds
+                self.reference_start = 0
+                self.music_planner = False
+                self.loop_mode = 'off'
+            elif self.reference_start > seconds-1:
+                raise ValueError('음색 참고 구간은 1초 이상 남도록 시작 위치를 조정해 주세요.')
         if self.lyrics and (self.kind not in MUSIC or self.music_model=='stable_audio'):
             raise ValueError('가사는 ACE-Step 음악에서 사용할 수 있습니다.')
         if self.music_compare and (self.kind not in MUSIC or self.music_model=='stable_audio' or self.count!=2):
@@ -83,10 +104,7 @@ class Spec(BaseModel):
         if self.kind in MUSIC and self.music_model == 'stable_audio' and self.music_seconds is not None and self.music_seconds > 380:
             raise ValueError('Stable Audio 3 Medium은 최대 380초까지 지원합니다.')
         if self.kind in MUSIC and self.music_model.startswith('ace_step_15'):
-            from music_plan import make_plan, prefer_direct_instrumental
-            if ('music_planner' not in self.model_fields_set and self.music_model=='ace_step_15_xl_sft'
-                    and not self.lyrics and prefer_direct_instrumental(self.prompt)):
-                self.music_planner = False
+            from music_plan import make_plan
             make_plan(self.model_dump())
         return self
 

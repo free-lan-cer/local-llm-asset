@@ -1,7 +1,11 @@
 """Resolve ACE controls and instrumental arrangement hints locally."""
+import hashlib
+import json
 import math
 import re
+import unicodedata
 
+from engine import ACE_MAX_SECONDS
 import neural_audio
 
 BPM = re.compile(r'(?<![\d.])(\d{2,3})\s*(?:b\.?p\.?m\.?|비피엠|박/분)|(?:bpm|비피엠|분당)\s*[:=]?\s*(\d{2,3})(?!\d)', re.I)
@@ -43,11 +47,25 @@ def expects_melodic_changes(text):
     return bool((movement or wants_eurobeat(text)) and not sustained)
 
 
-def prefer_direct_instrumental(text):
-    """The planner often locks onto a short figure in dense arcade scores."""
-    arcade = re.search(r'bullet[ -]?hell|arcade|doujin|탄막|아케이드|동인', text, re.I)
-    return bool((arcade or VINTAGE_MIDI.search(text) or wants_eurobeat(text))
-                and expects_melodic_changes(text))
+def steady_texture(text):
+    """Leave intentional repetition alone without excluding a moving lead over an ostinato."""
+    if re.search(r'\bostinato\w*\b|오스티나토', text, re.I) and not re.search(
+            r'\b(?:dance|counterpoint|variation|modulation\w*|euro[ -]?beat|trance)\b|변주|대위|전조|유로비트', text, re.I):
+        return True
+    return bool(re.search(
+        r'\b(?:drone|ambient|single note|static texture|hypnotic loop|unchanging|strict repetition|'
+        r'identical repeats?|minimalist loop)\b|드론|앰비언트|한\s*음만|변화\s*없이|그대로\s*반복|반복만\s*유지', text, re.I))
+
+
+def rhythmic_track(text):
+    if steady_texture(text) or re.search(
+            r'\b(?:drumless|beatless|free tempo|rubato|ambient|no drums|without percussion)\b'
+            r'|드럼\s*없이|무박|앰비언트|루바토', text, re.I):
+        return False
+    return wants_eurobeat(text) or bool(re.search(
+        r'\b(?:dance|funk|trance|house|techno|disco|drum and bass|edm|groov\w*|syncopat\w*|'
+        r'breakbeat|rhythmic\w*|offbeat|four.on.the.floor|driving drums)\b|탄막|댄스|리드미컬|리듬감|'
+        r'그루브|싱코페이션|당김음|트랜스|ダンス|グルーヴ', text, re.I))
 
 
 def instrumental_sections(first, second, text, loop, seconds, immediate):
@@ -183,8 +201,31 @@ def label_stanzas(lyrics):
     return ''.join(parts)
 
 
+def concept_request(spec, plan):
+    # The two modes share one musical brief. Keep key names case-sensitive (CM vs Cm).
+    request = ' '.join(unicodedata.normalize('NFC', spec['prompt']).split())
+    brief = dict(request=request, meter=plan['timesignature'])
+    if plan['bpm_source'] in ('manual', 'prompt'):
+        brief['bpm'] = plan['bpm']
+    if plan['key_source'] in ('manual', 'prompt'):
+        brief['key'] = plan['keyscale']
+    return brief
+
+
+def plan_identity(spec, plan):
+    # Stable across processes, lyric edits, preview lengths, loop settings and audio seeds.
+    payload = json.dumps(concept_request(spec, plan), ensure_ascii=False, sort_keys=True)
+    digest = hashlib.blake2s(('music-v1\n'+payload).encode(), digest_size=16).hexdigest()
+    variation = spec.get('music_variation', 1)
+    seed = int(digest[:8], 16) % 2**31
+    # A different variation redraws the continuation, keeping the opening intact.
+    return dict(concept_id=digest, concept_seed=seed, variation=variation,
+                planner_seed=(int(digest[8:16], 16) + (variation-1)*1000003) % 2**31)
+
+
 def make_plan(spec):
     text = spec['prompt']
+    cover = bool(spec.get('reference_id')) and spec.get('reference_mode')=='cover'
     seconds = neural_audio.duration(spec)
     if spec.get('music_seconds') is None and 'bars' not in spec:
         seconds = 120
@@ -194,14 +235,14 @@ def make_plan(spec):
         raise ValueError('지원하지 않는 조성입니다.')
     match = METER.search(text)
     meter = spec.get('meter') or (next(v for v in match.groups() if v) if match else '4')
-    loop = spec.get('loop_mode','auto')
+    loop = 'off' if cover else spec.get('loop_mode','auto')
     if loop == 'auto':
         loop = bool(re.search(r'\bloop(?:able|ing|ed)?\b|루프|반복\s*재생',text,re.I)
                     and not re.search(r'no loop|non[- ]?loop|without loop|루프\s*(없이|금지|아님)',text,re.I))
     else:
         loop = loop == 'on'
     # Reserve real music for a transition without shortening the requested export.
-    render_seconds = min(600, math.ceil(seconds)+(max(5, math.ceil(seconds*.05)) if loop else 0))
+    render_seconds = min(ACE_MAX_SECONDS, math.ceil(seconds)+(max(5, math.ceil(seconds*.05)) if loop else 0))
     lyrics = re.sub(r'\\[ \t]*(?=\r?$)', '', spec.get('lyrics',''), flags=re.M).strip()
     language = 'unknown'
     if lyrics:
@@ -215,9 +256,14 @@ def make_plan(spec):
         elif re.search(r'[a-zA-Z]',words):
             language = 'en'
         lyrics = label_stanzas(lyrics)
+    elif cover and not spec.get('structure') and not SECTION.search(text):
+        lyrics = '[Instrumental]'
     else:
         lyrics = sections(text, spec.get('structure',''), loop, seconds)
-    return dict(bpm=bpm, bpm_source=tempo_from, keyscale=key, key_source=key_from,
+    plan = dict(bpm=bpm, bpm_source=tempo_from, keyscale=key, key_source=key_from,
                 timesignature=meter, loop=loop, render_seconds=render_seconds,
                 lyrics=lyrics, language=language,
-                planner=spec.get('music_planner',True))
+                planner=not cover and spec.get('music_planner',True))
+    if not cover:
+        plan.update(plan_identity(spec, plan))
+    return plan

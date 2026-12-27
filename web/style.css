@@ -170,6 +170,11 @@ dialog img{max-height:75vh;max-width:84vw;display:block}
 #sampleNote{font-size:12px;word-break:keep-all;margin-top:-10px}
 #writeLyrics{color:#c7b2ff}
 #promptTools{justify-content:space-between}
+#variationTools{display:flex;align-items:center;gap:8px;font-variant-numeric:tabular-nums}
+#variationTools button{color:#ceb8ff;min-height:24px;font-size:12px;font-weight:600}
+#variationTools button:disabled{opacity:.35;cursor:default}
+#variationTools #prevVariation{font-size:18px;width:21px;background:#2b2538;border-radius:6px}
+#variationTools button:focus-visible{outline:2px solid var(--purple);outline-offset:2px}
 #chars,#lyricChars{margin-left:auto}
 .tags{display:flex;gap:6px;flex-wrap:wrap}
 .tags span{font-size:12px;line-height:1.55;background:#372c4f;color:#d9c5ff;border-radius:6px;padding:3px 7px}
@@ -185,4 +190,22 @@ dialog img{max-height:75vh;max-width:84vw;display:block}
 .take svg{color:#c5a4ff;flex:none}
 .take.playing,.take:hover{background:#282339;border-color:#8360bf}
 @media(max-width:960px){#recent.musicList{grid-template-columns:minmax(0,1fr)}.musicResult{padding:0 14px 14px}}
+#musicReference{min-width:0;padding:10px 13px;border:1px dashed #4d455f;border-radius:11px;background:#17171e}
+#musicReference.drag,#musicReference:focus-within{border-color:var(--purple)}
+#musicReference.drag{background:#302744}
+#musicReference .line{gap:10px}
+#refUpload,#refMark,#refSpan{color:#cbb5ff}
+#refUpload{font-size:13px;font-weight:600}
+#refSelected,#refControls,#refTone{display:grid;min-width:0;grid-template-columns:minmax(0,1fr);gap:11px;font-size:12px}
+#refSelected{border-top:1px solid var(--line);padding-top:12px;margin-top:11px}
+#refPlayer{height:36px;margin:0}
+#refControls .segments button{height:32px;font-size:13px}
+#refHelp{font-size:12px;line-height:1.6}
+#refTone label{display:flex;gap:12px;align-items:center;font-size:12px}
+#refStrength{flex:1;min-width:0;height:20px;padding:0;margin:0;accent-color:var(--purple);cursor:pointer}
+#refPercent,#refSpan{font-variant-numeric:tabular-nums}
+#refPercent{min-width:34px;text-align:right}
+.refEntry{border-top:1px solid var(--line);padding:12px 0}
+.refEntry button:first-child{min-width:0;display:grid;justify-items:start;grid-template-columns:minmax(0,1fr);text-align:left}
+.refEntry .clip{max-width:100%}
 

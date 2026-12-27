@@ -101,10 +101,10 @@ def wait_for_engine():
     raise RuntimeError('ComfyUI 연결 실패')
 
 
-def render(graph, *, diagnostics=None):
+def render(graph, *, diagnostics=None, timeout=1800):
     wait_for_engine()
     pid = engine.call(engine.COMFY + '/prompt', {'prompt': graph}, timeout=30)['prompt_id']
-    deadline = time.monotonic() + 1800
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
             history = engine.call(engine.COMFY + '/history/' + pid, timeout=30).get(pid)

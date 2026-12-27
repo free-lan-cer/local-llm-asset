@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ko"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Asset Forge · 로컬 에셋 스튜디오</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/style.css?v=music2">
+<title>Asset Forge · 로컬 에셋 스튜디오</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/style.css?v=music3">
 </head><body>
 <header><div class="wrap bar"><a class="brand" href="/"><img src="/logo.svg" alt="">Asset Forge</a>
 <nav id="nav"><button data-tab="studio"><i data-i="studio"></i>생성 스튜디오</button><button data-tab="library"><i data-i="grid"></i>보관함</button><button data-tab="queue"><i data-i="queue"></i>작업 대기열 <span id="badge"></span></button><button data-tab="presets"><i data-i="bookmark"></i>프리셋</button></nav>
@@ -28,15 +28,42 @@
 <button type="button" data-song="no" aria-pressed="true">배경음악</button>
 <button type="button" data-song="yes" aria-pressed="false">노래</button>
 </div>
+<section id="musicReference" hidden aria-label="참고 음원">
+<input id="refFile" type="file" accept=".wav,.mp3,.flac,.ogg,audio/wav,audio/mpeg,audio/flac,audio/ogg" hidden>
+<div class="line">
+<button type="button" class="small" id="refUpload" title="WAV, MP3, FLAC, OGG · 최대 16분 40초 / 256 MB">＋ 참고 음원 업로드</button>
+<button type="button" class="small" id="refLibrary">보관함</button>
+</div>
+<div id="refSelected" hidden>
+<div class="line"><b class="clip" id="refName"></b><button id="refClear" type="button" class="small">해제</button></div>
+<div id="refControls">
+<audio controls preload="metadata" id="refPlayer" aria-label="참고 음원 미리 듣기"></audio>
+<div class="segments">
+<button type="button" data-ref-mode="timbre">음색 참고</button>
+<button type="button" data-ref-mode="cover">원곡 편곡</button>
+</div>
+<small id="refHelp"></small>
+<div id="refTone">
+<div class="line"><span id="refSpan"></span><button type="button" class="small" id="refMark">현재 위치부터 참고</button></div>
+<label for="refStrength">영향도 <input type="range" min="1" max="100" value="80" id="refStrength"><output id="refPercent" for="refStrength">80%</output></label>
+</div>
+</div>
+</div>
+</section>
 <input id="custom" placeholder="화풍 설명 (영어 권장)" maxlength="320">
 <div><div class="line"><label for="prompt">프롬프트</label><button type="button" class="small" data-action="example" title="예시 프롬프트"><i data-i="dice"></i>예시</button></div>
 <textarea id="prompt" maxlength="4000" rows="4" required placeholder="만들고 싶은 에셋을 설명해 주세요."></textarea>
-<div class="line under" id="promptTools"><label class="toggle" id="aiLabel"><input type="checkbox" id="ai" checked><span></span><span id="helper"></span></label><span id="chars"></span></div></div>
+<div class="line under" id="promptTools"><label class="toggle" id="aiLabel"><input type="checkbox" id="ai" checked><span></span><span id="helper"></span></label>
+<div id="variationTools" hidden>
+<button type="button" id="prevVariation" aria-label="이전 변주" title="이전 변주">‹</button>
+<span id="variationLabel" aria-live="polite">변주 1</span>
+<button type="button" id="nextVariation" title="도입부와 편곡을 유지하고 이어지는 멜로디를 바꿉니다">다음 변주 ›</button>
+</div><span id="chars"></span></div></div>
 <div id="lyricsLabel" hidden><div class="line"><label for="lyrics">가사</label><button type="button" class="small" id="writeLyrics">가사 만들기</button></div>
 <textarea id="lyrics" rows="5" maxlength="12000" aria-describedby="lyricChars" placeholder="직접 입력하거나 프롬프트로 가사를 만들어 보세요."></textarea>
 <div class="line under"><span id="lyricPace"></span><span id="lyricChars"></span></div></div>
 <div id="musicLength" class="row" hidden>
-<label>길이 (초)<input id="musicSeconds" type="number" min="10" max="600" step="1" required value="120"></label>
+<label>길이 (초) <small id="musicTime"></small><input id="musicSeconds" type="number" min="10" max="1000" step="1" required value="120" title="10~1,000초 · 최대 16분 40초"></label>
 <label id="loopLabel" class="toggle"><input type="checkbox" id="loop"><span></span>게임용 반복 재생</label>
 </div>
 <div class="row" id="assetSize"><label id="resolution">출력 크기<select id="size"></select></label>
@@ -51,7 +78,7 @@
 <label class="toggle"><input type="checkbox" id="alpha"><span></span>배경 투명화</label></div>
 <label>제외할 요소<textarea id="negative" rows="2" maxlength="600"></textarea></label></div></details>
 <div class="actions"><button type="submit" id="sample" class="secondary" hidden>30초 시안</button><button id="generate" class="primary" type="submit"><i data-i="spark"></i><span id="generateText">에셋 생성</span></button><button type="button" class="square" data-action="save" title="현재 설정을 프리셋으로 저장"><i data-i="bookmark"></i></button></div>
-<small id="sampleNote" hidden>30초 시안도 전체 곡과 같은 XL 모델을 사용합니다. 길이를 바꾸면 편곡과 멜로디가 달라질 수 있습니다.</small>
+<small id="sampleNote" hidden>같은 프롬프트와 변주 번호는 곡의 기본 구성을 유지합니다. 다른 멜로디를 원하면 다음 변주를 선택하세요.</small>
 </form>
 <div class="right">
 <div id="preview" class="panel"></div>
@@ -61,4 +88,4 @@
 <section id="other" hidden></section></main>
 <dialog id="modal"><div class="line"><h2 id="modalTitle"></h2><button data-action="close" title="닫기"><i data-i="close"></i></button></div><div id="modalBody"></div></dialog>
 <div id="toast" role="status" hidden></div>
-<script src="/app.js?v=music2"></script></body></html>
+<script src="/app.js?v=music4"></script></body></html>

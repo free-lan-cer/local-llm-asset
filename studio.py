@@ -12,10 +12,11 @@ import psutil
 import re
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, unquote
 
 
 import engine
+import music_reference
 import resources
 import avatar
 from assets import STATE, DEFAULT, TYPES, AUDIO, MUSIC, STYLES, NEG, MAX_LYRICS, Spec, new_job, batch_jobs, create
@@ -28,6 +29,7 @@ config = json.loads(CONFIG.read_text('utf8')) if CONFIG.exists() else dict(root=
 jobs = {}
 pending = queue.Queue()
 lock = threading.RLock()
+references = music_reference.library()
 
 health = dict(gemma=False,comfy=False,gpu='',free=0,total=0)
 child = None
@@ -98,6 +100,8 @@ def select_folder():
 def post(route,data):
     global stopping, writing_lyrics
     if route=='/api/lyrics':
+        from music_arrangement import immediate_start, steady_texture
+        from music_plan import SECTION
         spec = Spec.model_validate(data)
         if spec.kind!='music':
             raise ValueError('음악 설명을 입력해 주세요.')
@@ -109,7 +113,10 @@ def post(route,data):
             result = engine.gemma(
                 f'{spec.prompt}\nDuration {spec.music_seconds or 120:g} seconds',
                 'Write original singable lyrics in the requested language, default Korean. '
-                'Use short lines with [Verse] and [Chorus] tags. Fit the duration. '
+                'Fit the duration with distinct verses and a bridge. Use [Verse], [Chorus] and '
+                '[Bridge] tags. Alternate line lengths and natural pauses. Keep a short hook, '
+                'but vary surrounding lines and the final chorus ending. Avoid filler syllables. '
+                'For longer songs include contrasting [Instrumental] breaks between sung sections. '
                 'Use no existing songs, quotations or commentary. Return JSON with lyrics.',
                 {'type':'object','properties':{'lyrics':{'type':'string'}},'required':['lyrics']},
                 spec.seed or 0, context=8192, output_tokens=2048)
@@ -117,15 +124,37 @@ def post(route,data):
             with lock:
                 writing_lyrics = False
         lyrics = result['lyrics'].strip()
+        if (lyrics and (spec.music_seconds or 120) >= 45 and spec.music_planner
+                and not spec.structure and not SECTION.search(spec.prompt)
+                and not immediate_start(spec.prompt) and not steady_texture(spec.prompt)
+                and not re.match(r'^\[intro\b', lyrics, re.I)):
+            lyrics = '[Intro]\n\n' + lyrics
         if not lyrics or len(lyrics)>MAX_LYRICS:
             raise ValueError('가사 길이를 확인해 주세요.')
         return {'lyrics':lyrics}
+    if route=='/api/music-reference/from-job':
+        job = jobs.get(data.get('id'))
+        if not job or job['status']!='done' or job['spec']['kind'] not in MUSIC:
+            raise ValueError('완성된 음악을 선택해 주세요.')
+        path = Path(job['file'])
+        with path.open('rb') as stream:
+            item = music_reference.upload(stream, path.stat().st_size, path.name)
+        with lock:
+            references[item['id']] = item
+        return item
     if route=='/api/music-plan':
+        from music_arrangement import apply_score, cached_score
         from music_plan import make_plan
         spec = Spec.model_validate(data)
         if spec.kind not in MUSIC or spec.music_model=='stable_audio':
             raise ValueError('ACE-Step 음악 설정이 필요합니다.')
-        return make_plan(new_job(spec,config['root'])['spec'])
+        settings = new_job(spec,config['root'])['spec']
+        plan = make_plan(settings)
+        score = cached_score(plan) if spec.ai else None
+        if score is not None:
+            plan['concept_reused'] = True
+            apply_score(settings,plan,score)
+        return plan
     if route=='/api/avatar/export':
         spec=avatar.Avatar.model_validate(data)
         return avatar.export(spec,Path(config['root']))
@@ -151,6 +180,16 @@ def post(route,data):
     with lock:
         if stopping:
             raise ValueError('종료 중입니다.')
+        if route=='/api/music-reference/delete':
+            uid = data.get('id')
+            path = music_reference.audio_path(uid)
+            if any(j['status'] in ('running','queued') and j['spec'].get('reference_id')==uid
+                   for j in jobs.values()):
+                raise ValueError('이 음원을 사용하는 작업이 끝나면 삭제해 주세요.')
+            path.unlink()
+            path.with_suffix('.json').unlink(missing_ok=True)
+            references.pop(uid, None)
+            return {'ok':True}
         if route in ('/api/jobs','/api/music-variant'):
             if writing_lyrics:
                 raise ValueError('가사 작성이 끝난 뒤 생성해 주세요.')
@@ -159,6 +198,8 @@ def post(route,data):
                 source = jobs.get(data.get('id'))
                 if not source or source['status']!='done' or not source['details'].get('music_plan'):
                     raise ValueError('완성된 ACE-Step 음악을 선택해 주세요.')
+                if source['spec'].get('reference_id') and source['spec'].get('reference_mode')=='cover':
+                    raise ValueError('원곡 편곡은 새 시드로 재생성해 주세요.')
                 for existing in jobs.values():
                     if existing.get('variant_of')==source['id'] and existing['status'] in ('queued','running'):
                         return {'ids':[existing['id']]}
@@ -227,10 +268,46 @@ class Handler(BaseHTTPRequestHandler):
     def valid(self):
         return self.headers.get('Host')==f'{HOST}:{PORT}' and self.headers.get('Origin',BASE)==BASE
 
+    def preview_reference(self, uid):
+        try:
+            path = music_reference.audio_path(uid)
+            stream = path.open('rb')
+        except (ValueError, OSError):
+            return self.send({},404)
+        with stream:
+            size = os.fstat(stream.fileno()).st_size
+            start, end = 0, size-1
+            span = re.fullmatch(r'bytes=(\d+)-(\d*)', self.headers.get('Range',''))
+            if span:
+                start = int(span[1])
+                end = min(end, int(span[2] or end))
+                if start > end:
+                    return self.send({},416)
+            self.send_response(206 if span else 200)
+            if span:
+                self.send_header('Content-Range',f'bytes {start}-{end}/{size}')
+            self.send_header('Accept-Ranges','bytes')
+            self.send_header('Content-Type','audio/wav')
+            self.send_header('Content-Length',str(end-start+1))
+            self.send_header('Cross-Origin-Resource-Policy','same-origin')
+            self.send_header('Cache-Control','no-store')
+            self.end_headers()
+            stream.seek(start)
+            try:
+                while stream.tell() <= end:
+                    chunk = stream.read(min(128*1024, end+1-stream.tell()))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+            except ConnectionError:
+                pass  # Scrubbing or closing the player cancels the previous range.
+
     def do_GET(self):
         if not self.valid():
             return self.send({},403)
         route = urlsplit(self.path).path
+        if re.fullmatch(r'/music-reference/[a-f0-9]{32}',route):
+            return self.preview_reference(route.split('/')[-1])
         if route=='/api/resources':
             with lock:
                 running = sum(j['status']=='running' for j in jobs.values())
@@ -241,7 +318,7 @@ class Handler(BaseHTTPRequestHandler):
                 rows = [{k:v for k,v in j.items() if k!='details'} |
                         {'meta':{k:v for k,v in j.get('details',{}).items() if k in ('width','height','seconds','model','audio_issue','music_plan','quality')}}
                         for j in reversed(jobs.values())]
-                return self.send(dict(**config,jobs=rows,health=health,styles=list(STYLES),
+                return self.send(dict(**config,jobs=rows,health=health,styles=list(STYLES),references=references,
                                       kinds={**{k:v[0] for k,v in TYPES.items()},**AUDIO},negative=NEG))
         if route.startswith('/api/jobs/'):
             row = jobs.get(route.split('/')[-1])
@@ -268,10 +345,19 @@ class Handler(BaseHTTPRequestHandler):
         self.send(path.read_bytes(),mime=mime)
 
     def do_POST(self):
-        length = int(self.headers.get('Content-Length','0'))
-        if not self.valid() or self.headers.get_content_type()!='application/json' or not 0 < length <= 256*1024:
+        if not self.valid():
             return self.send({},403)
         try:
+            length = int(self.headers.get('Content-Length','0'))
+            mime = self.headers.get_content_type()
+            if self.path=='/api/music-reference' and mime=='application/octet-stream':
+                self.connection.settimeout(60)
+                item = music_reference.upload(self.rfile, length, unquote(self.headers.get('X-Asset-Name','')))
+                with lock:
+                    references[item['id']] = item
+                return self.send(item)
+            if mime!='application/json' or not 0 < length <= 256*1024:
+                return self.send({},403)
             self.send(post(self.path,json.loads(self.rfile.read(length))))
         except Exception as exc:
             self.send(dict(error=str(exc)[:400]),400)

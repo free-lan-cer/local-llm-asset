@@ -2,9 +2,25 @@
 import argparse
 import time
 import json
-from engine import call
+from pathlib import Path
+from urllib.parse import quote
+from urllib.request import Request
+from engine import call, local
 
 URL = 'http://127.0.0.1:8765/api/jobs'
+
+
+def upload_reference(path):
+    path = Path(path)
+    length = path.stat().st_size
+    if not 0 < length <= 256*1024*1024:
+        raise ValueError('참고 음원은 최대 256 MB까지 업로드할 수 있습니다.')
+    with path.open('rb') as stream:
+        req = Request('http://127.0.0.1:8765/api/music-reference', stream,
+                      {'Content-Type':'application/octet-stream', 'Content-Length':str(length),
+                       'X-Asset-Name':quote(path.name)})
+        with local.open(req, timeout=120) as response:
+            return json.load(response)['id']
 
 
 def generate(kind, prompt, **settings):

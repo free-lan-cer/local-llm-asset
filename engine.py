@@ -12,6 +12,8 @@ RUN = ROOT / '.runtime'
 COMFY = 'http://127.0.0.1:8188'
 OLLAMA = 'http://127.0.0.1:11434'
 MODEL = 'gemma4:e4b'
+# Upper bound of the installed EmptyAceStep1.5LatentAudio node.
+ACE_MAX_SECONDS = 1000
 CHECKPOINT = 'sd_xl_base_1.0.safetensors'
 class NoRedirect(request.HTTPRedirectHandler):
     def redirect_request(self, *args):

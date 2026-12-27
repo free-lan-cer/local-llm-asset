@@ -36,21 +36,81 @@ def export_section(x, rate, seconds, plan):
     return data, dict(crossfade_ms=round(1000*overlap/rate), start_ms=round(1000*start/rate))
 
 
-def master(data, rate, raw):
+def filtered(data, rate, sos):
+    """Limit the forward/backward filter's double-precision buffers on long music."""
+    result = np.empty_like(data, dtype=np.float32)
+    guard = rate//2
+    for left in range(0, len(data), 8*rate):
+        right = min(len(data), left+8*rate)
+        start = max(0, left-guard)
+        block = sosfiltfilt(sos, data[start:right+guard], axis=0)
+        result[left:right] = block[left-start:right-start]
+    return result
+
+
+def lift_center(data, rate):
+    """Lift the vocal range of the stereo mid while leaving side information intact."""
+    if data.ndim != 2 or data.shape[1] != 2 or rate <= 9000:
+        return 0.0
+    gain_db = 1.2
+    mid = (data[:, 0] + data[:, 1]) * .5
+    presence = filtered(mid, rate, butter(2, (300, 4000), 'bandpass', fs=rate, output='sos'))
+    presence *= 10**(gain_db/20) - 1
+    data += presence[:, None]
+    return gain_db
+
+
+def tame_sustained_highs(data, rate):
+    """Apply a small linked treble cut only during sustained, noise-like highs."""
+    n = rate // 20
+    count = len(data) // n
+    if rate < 36000 or count < 20:
+        return 0.0
+    frames = data[:count*n].reshape(count, n, -1)
+    window = np.hanning(n).astype('float32')
+    bands = np.fft.rfftfreq(n, 1/rate)
+    lo, hi = np.searchsorted(bands, [8000, 16000])
+    noisy = np.zeros(count, dtype=np.float32)
+    for start in range(0, count, 128):
+        part = frames[start:start+128]
+        power = np.sum(abs(rfft(part*window[None,:,None], axis=1))**2, axis=2)
+        high = power[:,lo:hi] + 1e-12
+        flatness = np.exp(np.log(high).mean(axis=1))/high.mean(axis=1)
+        share = high.sum(axis=1)/np.maximum(power[:,1:].sum(axis=1), 1e-8)
+        noisy[start:start+len(part)] = (flatness > .4) & (share > .04) & (high.mean(axis=1) > .001)
+    # An isolated hi-hat or consonant must not engage the filter. Smooth
+    # changes across adjacent frames instead of processing clips separately.
+    density = np.convolve(noisy, np.ones(11)/11, mode='same')
+    depth = np.convolve(np.clip((density-.5)*2, 0, 1), np.hanning(9)/4, mode='same')
+    if not depth.any():
+        return 0.0
+    treble = filtered(data, rate, butter(2, 8000, 'highpass', fs=rate, output='sos'))
+    gains = 10**(-1.5*depth/20) - 1
+    centers = np.arange(count)*n + n/2
+    for start in range(0, len(data), rate):
+        end = min(start+rate, len(data))
+        gain = np.interp(np.arange(start,end), centers, gains)
+        data[start:end] += gain[:,None]*treble[start:end]
+    return round(1.5*float(depth.max()), 2)
+
+
+def master(data, rate, raw, *, tame_highs=True, vocals=False):
     """Correct excess lows and narrow interference without saturating peaks."""
     bass_db = -min(4, max(0, (raw['low_pct']-45)*.12))
     def band(freq, kind):
-        return sosfiltfilt(butter(2, freq, fs=rate, btype=kind, output='sos'),data,axis=0).astype('float32')
+        return filtered(data, rate, butter(2, freq, fs=rate, btype=kind, output='sos'))
     data = band(22,'highpass')
     if bass_db:
         data += (10**(bass_db/20)-1)*band(220,'lowpass')
     if raw['whistle']:
-        data = sosfiltfilt(tf2sos(*iirnotch(15750,45,rate)),data,axis=0).astype('float32')
+        data = filtered(data, rate, tf2sos(*iirnotch(15750,45,rate)))
+    reduction = tame_sustained_highs(data, rate) if tame_highs else 0.0
+    presence = lift_center(data, rate) if vocals else 0.0
     # The caller applies a single linked peak gain after filtering. A nonlinear
     # per-sample gain would introduce new harmonics in exposed lead instruments.
     if np.max(np.abs(data)) < 1e-6:
         raise ValueError('보정 후 신호가 너무 약합니다.')
-    return data, dict(bass_db=round(bass_db,1),presence_db=0)
+    return data, dict(bass_db=round(bass_db,1), presence_db=presence, treble_cut_db=reduction)
 
 
 def section_change(bands):
@@ -103,7 +163,7 @@ def analyze(data, rate, loop_info, *, bright_attacks=False, melodic_changes=Fals
     energy = energy_blocks(data, rate)
     active = np.flatnonzero(energy > max(.001, energy.max()*.02))
     tail = (len(energy)-1-int(active[-1]))/10 if len(active) else len(energy)/10
-    # Welch power in 1 Hz bins. Accumulate in small chunks for 10 minute tracks.
+    # Welch power in 1 Hz bins. Accumulate in small chunks for long tracks.
     window = np.hanning(rate).astype('float32')
     frames = np.lib.stride_tricks.sliding_window_view(data,rate,axis=0)[::rate//2]
     power = np.zeros(rate//2+1)

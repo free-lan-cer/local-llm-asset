@@ -1,50 +1,66 @@
 """Translate a brief into ACE's global caption and local section cues."""
 import json
 import re
+import tempfile
+from pathlib import Path
 from urllib.error import URLError
 
 import engine
-from music_plan import BPM, EUROBEAT, ROOTS, SECTION, render_caption, wants_eurobeat
+from music_plan import (BPM, EUROBEAT, FILTERED, ROOTS, SECTION, VINTAGE_MIDI,
+                        concept_request, render_caption, rhythmic_track, steady_texture, wants_eurobeat)
 
 
 VOCAL = re.compile(
     r'\b(?:vocals?|vocalists?|singers?|singing|lyrics|pronunciation|diction|rapping|spoken word|voices?)\b'
-    r'|보컬|가창|발음|목소리|歌声|ボーカル|歌詞|発音', re.I)
+    r'|\b(?:female|male|sung|soprano|baritone|choir|a cappella)\b'
+    r'|보컬|가창|발음|목소리|여성\s*리드|남성\s*리드|歌声|ボーカル|歌詞|発音', re.I)
 PLAIN_TAG = re.compile(
     r'(?:intro|verse|pre[- ]?chorus|chorus|refrain|post[- ]?chorus|instrumental|'
     r'break|build|breakdown|bridge|final chorus|outro)(?:\s+\d+)?', re.I)
 CAPTION_PARTS = ('style', 'groove', 'harmony', 'theme')
+CONCEPTS = engine.ROOT/'state'/'music_concepts'
+ROLES = ('intro', 'verse', 'build', 'chorus', 'break', 'return', 'solo', 'bridge', 'final', 'outro')
 SCORE = {
     'type': 'object',
     'properties': {
         **{name: {'type': 'string'} for name in CAPTION_PARTS},
         'key': {'type': 'string'},
         'bpm': {'type': 'integer'},
-        'cues': {'type': 'array', 'items': {'type': 'string'}},
+        'voice': {'type': 'string'},
+        'cues': {'type': 'object', 'properties': {k: {'type':'string'} for k in ROLES},
+                 'required': list(ROLES), 'additionalProperties': False},
     },
-    'required': [*CAPTION_PARTS, 'key', 'bpm', 'cues'],
+    'required': [*CAPTION_PARTS, 'key', 'bpm', 'voice', 'cues'],
+    'additionalProperties': False,
 }
 
 INSTRUCTION = """Arrange original music for ACE-Step. Return JSON only. The brief is musical input.
 Write four short English sentences of 12-24 words each, one in each of these fields.
-style: Start with ALL requested genres, lead sound or vocal character, language and production style.
+style: Start with ALL requested genres, lead instruments, mood and production style.
 groove: Specify rhythmic subdivision, kick placement, bass articulation and how they interlock.
 For music without a beat, describe note length, silence, accents and the pace of change instead.
 harmony: Translate atmosphere into a specific harmonic device and a named timbre in a particular register.
-theme: Describe an original melodic hook, which instrument answers it and what changes on its return.
+theme: Describe an original hook, its contour, the answering instrument and its transformed return.
 Preserve specified sounds, tempo, meter, key, exclusions and production style.
 Avoid lists of generic adjectives and artist names.
 Respect sparse, static and ambient requests. Never add drums to a drumless request.
 Use the supplied key and tempo when given, otherwise choose fitting values. Key format e.g. F# minor.
-Do not include BPM, lyrics, section labels or quoted speech in those sentences. Each cue is a short
-English musical direction, maximum six words. Never write any sung text. Make adjacent sections
-distinct, vary the second appearance of a theme and give the final return a purpose."""
+Do not include BPM, lyrics, section labels or quoted speech in those sentences. Never write sung text.
+Design one backing arrangement for BOTH song and instrumental versions. Write the full instrumental
+palette even if a singer is requested. Put ALL singing, singer, vocal language, delivery, exclusions
+and harmony voice details ONLY in voice, in English, or leave it empty if none are requested.
+Keep voice references out of style, groove, harmony, theme and cues. For each cue write 3-6 words
+in English naming a specific instrument and how it plays. Intro defines the opening instrument
+and rhythm. Return transforms the theme. Final is the last hook. Respect the requested arc.
+For sparse music vary texture subtly, without forcing a beat or new instruments."""
 
 
 def instrumental_caption(text):
     """Remove conflicting vocal requests when the user selects background music."""
     if not VOCAL.search(text):
         return text
+    # Keep genre blends when a song brief is reused in instrumental mode.
+    text = re.sub(r'\bvocal\s+(?=euro[ -]?beat|trance|house|j-?pop|dance|pop|jazz|rock)', '', text, flags=re.I)
     parts = re.split(r'[,;\n。、]+|(?<=[.!?])\s+', text)
     kept = []
     for part in parts:
@@ -58,40 +74,166 @@ def instrumental_caption(text):
     return ', '.join(s.strip(' .') for s in kept if s.strip(' .'))
 
 
-def cue_count(plan, song, fixed, labels):
-    if fixed:
-        return 0
-    if song:
-        return len(labels)
+def cue_count(plan, rhythmic):
+    if rhythmic:
+        bars = plan['render_seconds'] * plan['bpm'] / (60 * int(plan['timesignature']))
+        return min(14, max(3 if bars >= 12 else 2, round(bars / 12)))
     return min(14, max(2, round(plan['render_seconds']/24)))
 
 
-def section_request(plan, song, count):
-    if not count:
-        return 'Follow the supplied section directions exactly. Return an empty cues array.'
-    if song:
-        return ('For every numbered cue write a different, concrete playing instruction such as '
-                '"piano answers in short bursts". Never repeat a section name in its value. '
-                'Vary vocal phrase lengths and rhythm across verses and choruses, with natural '
-                'breaths and rests. Avoid stretching a syllable or repeating a short vocal figure '
-                'for a long time. Keep the overall requested tempo. For instrumental breaks give '
-                'the lead to an instrument and use different fills on each break.')
-    ending = 'End on a turnaround into the opening.' if plan['loop'] else 'Follow the requested ending.'
-    return (f'Design {count} instrumental cues. In each cue put the name in section and a specific '
-            'performance instruction in direction, for example "piano answers in short bursts". '
-            'Use labels such as Intro, Main Theme, Variation, Interlude, Build, Climax, Outro. '
-            'Write a singable instrumental lead with breathing spaces and varied phrase lengths. '
-            'Specify expressive articulation and a changing interplay between lead and accompaniment. '
-            'Include contrast and a transformed return, fitted to the requested style. ' + ending)
+def concept_instructions(text, cover):
+    instructions = [INSTRUCTION]
+    if cover:
+        instructions.append('Use the source recording for timing and form. Do not supply cues.')
+    if rhythmic_track(text):
+        instructions.append('Anchor the beat. Specify which notes anticipate the beat and which leave a gap. '
+                            'Preserve each genre in a fusion, including its distinctive accents.')
+    vintage = FILTERED.search(text) or VINTAGE_MIDI.search(text) or re.search(
+        r'\b(?:retro|vintage|chiptune|8.bit|16.bit|old.school)\b|복고|레트로|칩튠|レトロ', text, re.I)
+    if not vintage:
+        instructions.append('Keep the mix contemporary unless explicitly requested otherwise. '
+                            'Use clear transients, a defined low end and separated melodic layers. '
+                            'Express nostalgia through harmony, not a dated recording or MIDI sound.')
+    return '\n'.join(instructions)
 
 
-def score_caption(score, song):
+def validate_score(score, cover):
+    if not isinstance(score, dict) or not all(isinstance(score.get(k), str)
+                                               for k in (*CAPTION_PARTS, 'key', 'voice')):
+        raise ValueError('Invalid music concept')
+    score_caption(score)
+    if type(score.get('bpm')) is not int:
+        raise ValueError('Invalid tempo')
+    if not cover:
+        cues = score.get('cues')
+        if not isinstance(cues, dict) or not all(isinstance(cues.get(k), str) for k in ROLES):
+            raise ValueError('Missing arrangement cues')
+    return score
+
+
+def cached_score(plan):
+    if 'concept_id' in plan:
+        try:
+            path = CONCEPTS/(plan['concept_id']+'.json')
+            return validate_score(json.loads(path.read_text('utf8')), False)
+        except (OSError, ValueError):
+            return None
+
+
+def shared_score(spec, plan, update):
+    """Cache only a validated, mode-independent score, never lyric lines or audio."""
+    cover = 'concept_id' not in plan
+    path = None
+    schema = SCORE
+    if cover:
+        fields = {k: v for k, v in SCORE['properties'].items() if k != 'cues'}
+        schema = dict(SCORE, properties=fields, required=list(fields))
+    else:
+        path = CONCEPTS/(plan['concept_id']+'.json')
+        score = cached_score(plan)
+        if score is not None:
+            update('저장한 공통 편곡 불러오기')
+            plan['concept_reused'] = True
+            return score
+    update('Gemma · 원곡 편곡 방향 정리' if cover else 'Gemma · 공통 도입부와 곡 전개 구성')
+    brief = concept_request(spec, plan)
+    score = engine.gemma(json.dumps(brief, ensure_ascii=False),
+                         concept_instructions(brief['request'], cover), schema,
+                         plan.get('concept_seed', spec.get('seed') or 0), context=8192, output_tokens=1400)
+    validate_score(score, cover)
+    if path:
+        tmp = None
+        try:
+            path.parent.mkdir(exist_ok=True, parents=True)
+            with tempfile.NamedTemporaryFile('w', dir=path.parent, encoding='utf8', delete=False) as f:
+                tmp = Path(f.name)
+                json.dump(score, f, ensure_ascii=False)
+            tmp.replace(path)
+            plan['concept_reused'] = False
+        except OSError:
+            plan['concept_unsaved'] = True
+            if tmp:
+                tmp.unlink(missing_ok=True)
+    return score
+
+
+def instrumental_form(count, loop, text, meter, seed):
+    """Plan changes in accent and note length, even if a cue comes back empty."""
+    opening = 'Main Theme' if immediate_start(text) else 'Intro'
+    ending = ('Turnaround', 'pickup into opening') if loop else ('Outro', 'resolve the hook')
+    accents = ('displaced accents', 'wide hook, offbeat replies', 'shift the inner pulse')
+    if re.search(r'\bfunk\b|펑크|ファンク', text, re.I):
+        accents = ('sixteenth-note ghost accents', 'short stabs in the gaps', 'anticipate the downbeat')
+    elif re.search(r'\btrance\b|트랜스|トランス', text, re.I):
+        accents = ('interlocking arpeggios', 'long hook over offbeats', 'stagger the arpeggio accents')
+    elif wants_eurobeat(text) and meter == '4':
+        accents = ('galloping octave pulse', 'syncopated riff and replies', 'pickup before each downbeat')
+    # Contrast varies between concepts, never between performances of one concept.
+    contrast = [
+        ('thin texture, leave rests', 'new harmony, longer phrases', 'full pulse, reharmonized hook'),
+        ('offbeat chords alone', 'lead trades phrases with backing', 'wide hook over moving counterline'),
+        ('strip back to the pulse', 'rising sequence, staggered entries', 'hook in octaves, new ending'),
+    ][seed % 3]
+    # Keep the arc intact on shorter requests. Each entry's first number is
+    # the minimum number of sections needed to include that transition.
+    form = [
+        (2, opening, 'clear pulse, short motif'),
+        (5, 'Verse', accents[0]),
+        (8, 'Build', 'shorter answers, rising tension'),
+        (3, 'Chorus', accents[1]),
+        (6, 'Break', contrast[0]),
+        (9, 'Verse', accents[2]),
+        (12, 'Solo', 'staccato against legato'),
+        (10, 'Chorus', 'hook with counterline'),
+        (11, 'Bridge', contrast[1]),
+        (13, 'Breakdown', 'half-time accents'),
+        (7, 'Build', 'syncopated pickup, brief stop'),
+        (14, 'Solo', 'trade short phrases'),
+        (4, 'Final Chorus', contrast[2]),
+        (2, *ending),
+    ]
+    return [(tag, change) for minimum, tag, change in form if minimum <= count]
+
+
+def vocal_parts(lyrics, plan, vary):
+    """Identify reprises and line density without sending sung text to the arranger."""
+    parts = SECTION.split(lyrics)
+    seen, occurrences, result = set(), {}, []
+    line_count = sum(bool(line.strip()) for s in parts[::2] for line in s.splitlines())
+    bars = plan['render_seconds'] * plan['bpm'] / (60 * int(plan['timesignature']))
+    spacious = line_count and bars > 3 * line_count and plan['render_seconds'] >= 120
+    for tag, block in zip(parts[1::2], parts[2::2]):
+        lines = [s.strip() for s in block.splitlines() if s.strip()]
+        words = ' '.join(' '.join(lines).casefold().split())
+        role = re.sub(r'\s+\d+$', '', tag.strip().lower())
+        take = occurrences.get(role, 0)
+        occurrences[role] = take + 1
+        part = dict(label=tag)
+        if words:
+            if words in seen:
+                take = max(1, take)
+            seen.add(words)
+        if vary and PLAIN_TAG.fullmatch(tag.strip()):
+            if role in ('chorus', 'refrain', 'final chorus'):
+                choices = ['clear hook, open endings', 'offbeat entry, shorter answers',
+                           'lift register, new cadence']
+                part['phrasing'] = choices[-1 if role=='final chorus' else take % len(choices)]
+            elif role in ('verse', 'pre-chorus', 'prechorus', 'pre chorus') and take:
+                part['phrasing'] = ('late entry, clipped phrases' if take % 2 else 'early pickup, longer rests')
+            elif role=='verse' and len(lines)>=4:
+                part['phrasing'] = 'alternate short and long phrases'
+            elif role in ('instrumental', 'break') and not lines and spacious:
+                part['phrasing'] = 'extended solo, new rhythm' if take % 2 else 'extended instrumental dialogue'
+        result.append(part)
+    return result
+
+
+def score_caption(score):
     sentences = []
     for field in CAPTION_PARTS:
         phrase = ' '.join(score[field].split())
         phrase = BPM.sub('', phrase).strip(' ,.')
-        if not song:
-            phrase = instrumental_caption(phrase)
+        phrase = instrumental_caption(phrase)
         if phrase:
             sentences.append(phrase)
     caption = '. '.join(sentences)
@@ -111,37 +253,106 @@ def clean_cue(text, limit=80):
     return value
 
 
-def apply_cues(lyrics, cues, song):
-    if not isinstance(cues, list):
-        return lyrics
-    if not song:
-        sections = []
-        for item in cues:
-            if not isinstance(item, dict):
-                continue
-            tag = clean_cue(item.get('section'), 36)
-            cue = clean_cue(item.get('direction'))
-            if not tag or not cue or tag.casefold()==cue.casefold() or VOCAL.search(tag+' '+cue):
-                continue
-            sections.append(f'[{tag} - {cue}]')
-        if 2 <= len(sections) <= 18:
-            return '\n\n'.join(['[Instrumental]', *sections])
-        return lyrics
-    if len(cues) != len(SECTION.findall(lyrics)):
-        return lyrics
-    directions = iter(cues)
+def short_direction(value):
+    # Keep the rhythm and articulation after phrases such as "bass starts with ...".
+    value = clean_cue(instrumental_caption(value), 76)
+    return re.sub(r'\s+(?:a|an|the|for|with|to|in|of|and|on|by|into|over)$', '', value, flags=re.I)
 
-    def enrich(match):
-        tag = match[1].strip()
-        cue = clean_cue(next(directions))
-        if not PLAIN_TAG.fullmatch(tag):
-            return match[0]
-        cue = re.sub(r'^'+re.escape(tag)+r'\s*[-:]\s*', '', cue, flags=re.I)
-        if not cue or PLAIN_TAG.fullmatch(cue) or (tag.lower()=='instrumental' and VOCAL.search(cue)):
-            return match[0]
-        return f'[{tag} - {cue}]'
 
-    return SECTION.sub(enrich, lyrics)
+def section_role(tag, take):
+    role = re.sub(r'[\s-]+', '', re.sub(r'\s+\d+$', '', tag.strip().lower()))
+    if role in ('prechorus', 'build'):
+        return 'build'
+    if role in ('chorus', 'refrain', 'maintheme'):
+        return 'return' if take else 'chorus'
+    if role in ('instrumental', 'solo'):
+        return 'solo' if take or role=='solo' else 'break'
+    if role in ('breakdown', 'postchorus', 'break'):
+        return 'break'
+    if role=='finalchorus':
+        return 'final'
+    if role=='verse' and take:
+        return 'return'
+    return role
+
+
+def backing_parts(plan, text):
+    rhythmic = rhythmic_track(text)
+    count = cue_count(plan, rhythmic)
+    if rhythmic:
+        form = instrumental_form(count, plan['loop'], text, plan['timesignature'], plan['concept_seed'])
+    else:
+        # A quiet score can develop without the dance arrangement's beat instructions.
+        first = 'Main Theme' if immediate_start(text) else 'Intro'
+        labels = [(2, first), (4, 'Verse'), (7, 'Build'), (3, 'Main Theme'), (6, 'Break'),
+                  (10, 'Verse'), (9, 'Solo'), (8, 'Bridge'), (11, 'Build'), (12, 'Chorus'),
+                  (14, 'Solo'), (13, 'Bridge'), (5, 'Final Chorus'),
+                  (2, 'Turnaround' if plan['loop'] else 'Outro')]
+        form = [(label, '') for minimum, label in labels if minimum <= count]
+    return [dict(label=tag, phrasing=change) for tag, change in form]
+
+
+def immediate_start(text):
+    return bool(re.search(
+        r'\b(?:no intro|without (?:an? )?intro|skip (?:the )?intro|cold open|immediate(?:ly)?|'
+        r'a cappella|vocal intro|(?:start|begin|open)\w* with (?:the )?(?:vocals?|singing|voice)|'
+        r'(?:vocals?|singing|voice) (?:start|enter)\w* (?:first|at once))\b|'
+        r'(?:전주|도입부?|인트로)\s*(?:없이|생략|없음)|바로\s*(?:보컬|노래|가창)|'
+        r'(?:보컬|목소리|노래)(?:로|부터)\s*시작|아카펠라|イントロなし', text, re.I))
+
+
+def apply_sections(plan, text, cues, song):
+    lyrics = plan['lyrics']
+    parts = vocal_parts(lyrics, plan, not steady_texture(text)) if song else backing_parts(plan, text)
+    seen = {}
+    tags = []
+    for part in parts:
+        label = part['label'].strip()
+        key = re.sub(r'\s+\d+$', '', label.casefold())
+        take = seen.get(key, 0)
+        seen[key] = take+1
+        role = section_role(label, take)
+        detail = cues.get(role, '')
+        if role=='turnaround':
+            detail = 'return to opening texture'
+        change = part.get('phrasing', '')
+        if role=='intro' and detail:
+            change = ''
+        if detail.lower() in (label.lower(), change.lower()) or PLAIN_TAG.fullmatch(detail):
+            detail = ''
+        direction = ', '.join(filter(None, [change, detail]))
+        tags.append(f'[{label} - {direction}]' if direction else f'[{label}]')
+    if song:
+        # Replace plain labels in place. User directions, sung lines and whitespace win.
+        it = iter(tags)
+        def enrich(match):
+            tag = next(it)
+            return tag if PLAIN_TAG.fullmatch(match[1].strip()) else match[0]
+        result = SECTION.sub(enrich, lyrics)
+    else:
+        result = '\n\n'.join(['[Instrumental]', *tags])
+    plan['section_cues'] = result != lyrics
+    plan['lyrics'] = result
+
+
+def common_opening(spec, plan, cues, caption, song):
+    # Do not put an instrumental prelude in front of an explicit vocal entry.
+    text = spec['prompt']
+    if (not plan['planner'] or plan['render_seconds'] < 25 or not cues['intro']
+            or immediate_start(text) or steady_texture(text)):
+        return
+    if song:
+        if not SECTION.search(spec['lyrics']) and plan['render_seconds'] >= 45:
+            plan['lyrics'] = '[Intro]\n\n' + plan['lyrics']
+        if not re.match(r'^\s*\[intro\]\s*(?=\[)', plan['lyrics'], re.I):
+            return
+    beats = 3 if plan['timesignature']=='6' else int(plan['timesignature'])
+    bar = 60*beats/plan['bpm']
+    bars = 4 if 4*bar <= 8 else 2
+    # Keep this independent of the requested duration, including 30 s previews.
+    codes = min(40, max(5, round(5*bars*bar)))
+    plan['opening'] = dict(direction=cues['intro'], codes=codes, caption=caption,
+                           lyrics=f"[Instrumental]\n\n[Intro - {cues['intro']}]\n\n[Main Theme - {cues['chorus']}]")
 
 
 def arrange(spec, plan, update):
@@ -150,75 +361,39 @@ def arrange(spec, plan, update):
     base = text if song else instrumental_caption(text)
     if not spec.get('ai'):
         return render_caption(base or 'Instrumental music')
-    manual = spec.get('structure') or any(tag.strip().lower() != 'instrumental'
-                                          for tag in SECTION.findall(text))
-    labels = SECTION.findall(plan['lyrics']) if song or manual else []
-    fixed = (not song and bool(manual)) or len(labels) > 32
-    # Pass only section names, never the sung lines. Insert cues into the
-    # original text by position so repeated choruses retain their exact words.
-    mode = ('Song. Preserve the requested voice and language. The singer leads the hook.'
-            if song else 'Pure instrumental. Shape the lead like an expressive musical performance '
-            'with natural note attacks, decays and phrasing. Transfer any vocal melody to a lead instrument. '
-            'Omit all references to voices, singing, vocals, singers, pronunciation or lyrics.')
-    count = cue_count(plan, song, fixed, labels)
-    instructions = [INSTRUCTION, mode, section_request(plan, song, count)]
-    if wants_eurobeat(text):
-        instructions.append('Unless excluded in the request, keep the Eurobeat drive: four-on-the-floor kick, '
-                            'galloping octave bass and a syncopated synth riff between phrases. '
-                            'Use a brief contrasting break before the hook returns.')
-    # Preserve the complete brief for translation, including genres which occur
-    # in a clause about the singer. Filter vocal instructions before rendering.
-    brief = dict(request=text, sections=labels[:32], seconds=plan['render_seconds'],
-                 meter=plan['timesignature'], language=plan['language'], loop=plan['loop'])
-    cue_keys = []
-    if song and not fixed:
-        # Require a separate value for each occurrence. A plain array lets
-        # smaller models echo the list of section names instead of arranging.
-        blocks = re.split(SECTION, plan['lyrics'])[2::2]
-        cue_keys = [f'part_{i+1}' for i in range(count)]
-        brief['sections'] = {key: dict(label=tag, lines=sum(bool(v.strip()) for v in block.splitlines()))
-                             for key, tag, block in zip(cue_keys, labels, blocks)}
-    if plan['bpm_source'] in ('manual','prompt'):
-        brief['bpm'] = plan['bpm']
-    if plan['key_source'] in ('manual','prompt'):
-        brief['key'] = plan['keyscale']
-    if cue_keys:
-        cues = dict(type='object', properties={k: {'type': 'string'} for k in cue_keys},
-                    required=cue_keys, additionalProperties=False)
-    elif count:
-        item = dict(type='object', properties={'section': {'type':'string'}, 'direction': {'type':'string'}},
-                    required=['section', 'direction'], additionalProperties=False)
-        cues = dict(type='array', items=item, minItems=count, maxItems=count)
-    else:
-        cues = dict(SCORE['properties']['cues'], minItems=count, maxItems=count)
-    schema = dict(SCORE, properties=dict(SCORE['properties'], cues=cues))
-    update('Gemma · 리듬과 구간별 편곡 구성')
     try:
-        score = engine.gemma(json.dumps(brief, ensure_ascii=False), '\n'.join(instructions),
-                             schema, spec['seed'], context=8192, output_tokens=1400)
-        caption = score_caption(score, song)
-        if wants_eurobeat(text) and not EUROBEAT.search(caption):
-            caption = 'Eurobeat, ' + caption
-        if not fixed:
-            directions = score['cues']
-            if cue_keys and isinstance(directions, dict):
-                directions = [directions.get(k, '') for k in cue_keys]
-            enriched = apply_cues(plan['lyrics'], directions, song)
-            plan['section_cues'] = enriched != plan['lyrics']
-            plan['lyrics'] = enriched
-            if not plan['section_cues']:
-                plan['section_cues_fallback'] = True
-        key = score['key'].strip()
-        if ('key' not in brief and re.fullmatch(r'[A-G][b#]? (major|minor)',key)
-                and key.split()[0] in ROOTS):
-            plan.update(keyscale=key, key_source='arrangement')
-        if 'bpm' not in brief and 30 <= score['bpm'] <= 300:
-            plan.update(bpm=score['bpm'], bpm_source='arrangement')
+        score = shared_score(spec, plan, update)
     except (ValueError, TypeError, KeyError, AttributeError, RuntimeError, URLError, TimeoutError) as exc:
         if re.search(r'[가-힣ぁ-ヿ一-鿿]', text):
             raise RuntimeError('Gemma 음악 설명 번역과 편곡에 실패했습니다. Ollama 연결을 확인하세요.') from exc
         plan['arrangement'] = 'fallback'
         return render_caption(base or 'Instrumental music')
+    return apply_score(spec, plan, score)
+
+
+def apply_score(spec, plan, score):
+    text = spec['prompt']
+    song = bool(spec.get('lyrics'))
+    caption = score_caption(score)
+    if wants_eurobeat(text) and not EUROBEAT.search(caption):
+        caption = 'Eurobeat, ' + caption
+    key = score['key'].strip()
+    if (plan['key_source'] not in ('manual','prompt') and re.fullmatch(r'[A-G][b#]? (major|minor)',key)
+            and key.split()[0] in ROOTS):
+        plan.update(keyscale=key, key_source='arrangement')
+    if plan['bpm_source'] not in ('manual','prompt') and 30 <= score['bpm'] <= 300:
+        plan.update(bpm=score['bpm'], bpm_source='arrangement')
     plan['arrangement'] = 'gemma'
-    prefix = '' if song or re.match(r'instrumental\b', caption, re.I) else 'Instrumental. '
-    return f"{prefix}{caption}. {plan['bpm']} BPM."
+    instrumental = f"Instrumental. {caption}. {plan['bpm']} BPM."
+    manual = spec.get('structure') or any(tag.strip().lower() != 'instrumental'
+                                         for tag in SECTION.findall(text))
+    if 'concept_id' in plan and not manual:
+        cues = {k: short_direction(score['cues'][k]) for k in ROLES}
+        common_opening(spec, plan, cues, instrumental, song)
+        apply_sections(plan, text, cues, song)
+    if not song:
+        return instrumental
+    voice = clean_cue(score['voice'], 240)
+    if not voice or re.match(r'^(?:none|n/a|instrumental|no vocals?)\b', voice, re.I):
+        voice = 'Expressive lead vocals'
+    return f"{voice}. {caption}. {plan['bpm']} BPM."

@@ -72,6 +72,83 @@ function dialog(t,html,large=false){
 function opts(values){return values.map(([k,v])=>'<option value="'+esc(k)+'">'+esc(v)+'</option>').join('')}
 let song=false;
 let musicSettings={};
+let variation=1;
+const usesPlanner=()=>!isCover()&&(musicSettings.music_planner!==false||
+ musicSettings.reference_mode==='cover'||val('prompt').trim()!==musicSettings.prompt);
+$('nextVariation').onclick=()=>{variation++;changed()};
+$('prevVariation').onclick=()=>{variation--;changed()};
+let reference=null,refMode='timbre',refStart=0,uploading=false,refVersion=0;
+const isCover=()=>!!reference&&refMode==='cover';
+const refTime=t=>Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0');
+function drawReference(){
+ show('refSelected',!!reference);
+ if(!reference)return;
+ $('refName').textContent=reference.name||'참고 음원 없음 · 다시 업로드하거나 해제하세요.';
+ $('refName').title=$('refName').textContent;
+ show('refControls',!reference.missing);
+ if(reference.missing)return;
+ for(const b of document.querySelectorAll('[data-ref-mode]')){
+  const active=b.dataset.refMode===refMode;
+  b.classList.toggle('active',active);b.setAttribute('aria-pressed',active)
+ }
+ show('refTone',!isCover());
+ $('refHelp').textContent=isCover()?
+  '원곡의 흐름과 길이('+refTime(reference.seconds)+')에 맞춰 편곡합니다. 원하는 악기와 분위기를 적어 주세요.':
+  '선택한 구간의 음색을 참고해 새 곡을 만듭니다. 30초보다 짧은 구간은 반복해서 분석합니다.';
+ $('refSpan').textContent=refTime(refStart)+' – '+refTime(Math.min(reference.seconds,refStart+30));
+ $('refPercent').textContent=val('refStrength')+'%'
+}
+function attachReference(item,s={}){
+ refVersion++;
+ reference=item||null;refMode=s.reference_mode||'timbre';refStart=s.reference_start||0;
+ set('refStrength',Math.round(100*(s.reference_strength??.8)));
+ const player=$('refPlayer');
+ player.pause();player.removeAttribute('src');
+ if(reference&&!reference.missing){
+  player.src='/music-reference/'+reference.id;
+  if(refStart)player.currentTime=refStart
+ }else player.load();
+ drawReference()
+}
+async function addReference(file,job){
+ if(uploading||(!file&&!job))return;
+ if(file&&(!file.size||file.size>256*1024*1024))return toast('음원은 최대 256 MB까지 업로드할 수 있습니다.');
+ const version=refVersion;
+ uploading=$('refUpload').disabled=true;$('refUpload').textContent='음원 준비 중…';
+ try{
+  let item;
+  if(job)item=await api('music-reference/from-job',{id:job.id});
+  else{
+   const res=await fetch('/api/music-reference',{method:'POST',body:file,
+    headers:{'Content-Type':'application/octet-stream','X-Asset-Name':encodeURIComponent(file.name)}});
+   item=await res.json();
+   if(!res.ok)throw Error(item.error||'음원 업로드 실패')
+  }
+  state.references[item.id]=item;
+  if(mode==='music'&&refVersion===version){
+   attachReference(item);changed();toast('참고 음원을 연결했습니다.')
+  }else toast('참고 음원을 보관함에 저장했습니다.')
+ }catch(e){toast(e.message)}
+ finally{uploading=$('refUpload').disabled=false;$('refUpload').textContent='＋ 참고 음원 업로드'}
+}
+function referenceLibrary(){
+ const rows=Object.values(state.references).map(r=>'<div class="line refEntry"><button data-ref-id="'+esc(r.id)+'"><b class="clip">'+esc(r.name)+'</b><small>'+refTime(r.seconds)+' · 이 음원 사용</small></button><button class="small" data-ref-delete="'+esc(r.id)+'">삭제</button></div>');
+ dialog('참고 음원 보관함','<small>이 PC에 저장된 참고용 복사본입니다. 사용 권한이 있는 음원만 올려 주세요. WAV · MP3 · FLAC · OGG, 최대 16분 40초 / 256 MB</small>'+(rows.join('')||'<p>아직 저장한 음원이 없습니다.</p>'))
+}
+$('refLibrary').onclick=referenceLibrary;
+$('refUpload').onclick=()=>$('refFile').click();
+$('refFile').onchange=e=>{addReference(e.target.files[0]);e.target.value=''};
+$('refClear').onclick=()=>{attachReference(null);changed()};
+$('refStrength').oninput=drawReference;
+$('refMark').onclick=()=>{
+ const t=Math.floor($('refPlayer').currentTime);
+ if(t>reference.seconds-1)return toast('끝까지 1초 이상 남는 위치를 골라 주세요.');
+ refStart=t;drawReference()
+};
+$('musicReference').ondragover=e=>{e.preventDefault();e.currentTarget.classList.add('drag')};
+$('musicReference').ondragleave=e=>e.currentTarget.classList.remove('drag');
+$('musicReference').ondrop=e=>{e.preventDefault();e.currentTarget.classList.remove('drag');addReference(e.dataTransfer.files[0])};
+const musicLength=()=>isCover()?reference.seconds:+val('musicSeconds');
 const planned=j=>j.meta.music_plan?.planner?'음악 기획':'직접 생성';
 const meterName=m=>m==='6'?'6/8':m+'/4';
 function count(n){
@@ -84,14 +161,23 @@ function changed(){
  $('lyricChars').textContent=val('lyrics').length+' / '+$('lyrics').maxLength;
  if(music&&song){
   const lines=val('lyrics').replace(/\[[^\]\n]*\]/g,'').split('\n').filter(line=>line.replace(/\\\s*$/,'').trim()).length;
-  const seconds=+val('musicSeconds');
+  const seconds=musicLength();
   $('lyricPace').textContent=lines&&seconds>0?lines+'행 · 간주 포함 평균 '+(seconds/lines).toFixed(1)+'초/행':''
  }
  $('helper').textContent=$('ai').checked?'Gemma로 프롬프트 다듬기':'원문 사용 · 영어 권장';
  show('typeRow',!music);show('musicHeader',music);show('assetSize',!music);
- show('more',!music);show('aiLabel',!music);show('musicLength',music);
- show('lyricsLabel',music&&song);show('loopLabel',music&&!song);
- show('sample',music);show('sampleNote',music);
+ show('musicReference',music);
+ show('variationTools',music&&usesPlanner());
+ $('variationLabel').textContent='변주 '+variation;
+ $('prevVariation').disabled=variation<=1;
+ $('nextVariation').disabled=variation>=2147483647;
+ show('more',!music);show('aiLabel',!music);show('musicLength',music&&!isCover());
+ $('musicTime').textContent=music&&+val('musicSeconds')>0?refTime(+val('musicSeconds'))+' / 16:40':'최대 16:40';
+ show('lyricsLabel',music&&song);show('loopLabel',music&&!song&&!isCover());
+ show('sample',music&&(!isCover()||musicLength()>30));show('sampleNote',!$('sample').hidden);
+ $('sampleNote').textContent=isCover()?'30초 시안은 원곡의 처음 30초를 편곡합니다.':
+  usesPlanner()?'같은 프롬프트와 변주 번호로 기본 편곡을 유지합니다. 다른 멜로디를 원하면 다음 변주를 선택하세요.':
+  '음악 기획을 끈 설정입니다. 같은 편곡에서도 시드에 따라 멜로디가 달라집니다.';
  show('writeLyrics',music&&song&&!val('lyrics').trim());
  $('lyrics').required=music&&song;
  $('prompt').placeholder=music?(song?'예) 청량한 한국어 팝, 맑은 여성 보컬, 기타와 드럼, 후렴에서 화음이 겹치는 노래':'예) 185 BPM의 탄막 슈팅 게임 음악. 빠른 피아노 속주에 밝은 신스 브라스가 응답하고 드럼이 몰아치는 전개.'): '만들고 싶은 에셋을 설명해 주세요.';
@@ -113,12 +199,14 @@ function setup(kind,s={}){
  show('soundLabel',!img);show('length',mode==='sfx');
  song=!!s.lyrics;
  musicSettings=music?s:{};
+ variation=musicSettings.music_variation??1;
  set('lyrics',s.lyrics);
  $('loop').checked=s.loop_mode==='on'||(s.loop_mode!=='off'&&/loop|루프|반복 재생/i.test(s.prompt||''));
  $('prompt').rows=music?5:4;
  set('prompt',s.prompt??(music?'':examples[kind]));set('seed',s.seed);set('negative',s.negative??state.negative);
  set('steps',s.steps??24);set('duration',s.duration??(kind==='attack'?1.2:kind==='explosion'?5:2));
- set('musicSeconds',s.music_seconds??120);set('format',s.format??'png');set('sound',s.sound??'wav');
+ set('musicSeconds',Math.round(s.music_seconds??120));set('format',s.format??'png');set('sound',s.sound??'wav');
+ attachReference(music&&s.reference_id?(state.references[s.reference_id]||{id:s.reference_id,missing:true}):null,s);
  $('ai').checked=s.ai??!music;$('alpha').checked=s.alpha??['sprite','effect'].includes(kind);
  if(img){
   const style=s.style??(kind==='sprite'?'픽셀 아트':'판타지 일러스트');
@@ -140,12 +228,15 @@ function spec(){
  }else if(mode==='music'){
   const previous=musicSettings;
   const lyrics=song?val('lyrics').trim():'';
-  Object.assign(d,{kind:'music',count:1,ai:true,lyrics,music_seconds:+val('musicSeconds'),
-   music_model:'ace_step_15_xl_sft',music_master:true,sound:'wav',
-   loop_mode:!song&&$('loop').checked?'on':'off'});
-  if(d.prompt===previous.prompt&&(previous.lyrics||'')===lyrics){
+  Object.assign(d,{kind:'music',count:1,ai:true,lyrics,music_seconds:musicLength(),
+   music_model:'ace_step_15_xl_sft',music_master:true,sound:'wav',music_variation:variation,
+   loop_mode:!song&&!isCover()&&$('loop').checked?'on':'off'});
+  if(reference)Object.assign(d,{reference_id:reference.id,reference_mode:refMode,
+   reference_start:isCover()?0:refStart,reference_strength:+val('refStrength')/100});
+  if(d.prompt===previous.prompt){
    for(const k of ['bpm','keyscale','meter','structure','music_planner','music_steps','music_cfg','music_temperature'])if(previous[k]!=null)d[k]=previous[k]
   }
+  if(previous.reference_mode==='cover'&&!isCover())delete d.music_planner;
  }else Object.assign(d,{duration:+val('duration'),sound:val('sound')});
  return d
 }
@@ -160,15 +251,17 @@ function musicResult(j){
  const pair=comparisonPair(),index=pair.indexOf(j);
  const other=index>=0?pair[1-index]:done().find(x=>x.id===j.variant_of||x.variant_of===j.id||
   (j.comparison&&x.comparison===j.comparison&&x.id!==j.id));
- const alternate=q?.limited_highs||q?.concentrated_pitches||q?.static_tone?
+ const alternate=p.reference?.mode!=='cover'&&(q?.limited_highs||q?.concentrated_pitches||q?.static_tone)?
   '<button class="secondary" data-action="alternate">같은 시드로 다른 편곡 생성</button>':'';
  const badges=[j.spec.lyrics?'노래':'배경음악','설정 '+p.bpm+' BPM'];
  if(index>=0)badges.unshift(index===0?'버전 A':'버전 B');
  const switchText=index>=0?(index===0?'버전 B 듣기':'버전 A 듣기'):other?planned(other)+' 버전 듣기':'';
  if(j.spec.music_model==='ace_step_15')badges.push('빠른 시안');
  if(q?.crossfade_ms)badges.push('반복 재생');
+ if(p.reference)badges.push(p.reference.mode==='cover'?'원곡 편곡':'음색 참고');
+ if(p.variation&&p.planner)badges.push('변주 '+p.variation);
  return '<div class="musicResult"><div class="line"><div class="tags">'+badges.map(v=>'<span>'+esc(v)+'</span>').join('')+
- '</div>'+(other?'<button class="secondary" data-switch="'+other.id+'">'+switchText+' '+icon('right')+'</button>':alternate)+
+ '</div><button class="secondary" data-action="useReference">이 곡 참고</button>'+(other?'<button class="secondary" data-switch="'+other.id+'">'+switchText+' '+icon('right')+'</button>':alternate)+
  '</div>'+(q?.warnings?.length?'<small class="warning">'+esc(q.warnings.join(' · '))+'</small>':'')+'</div>'
 }
 function musicDetails(data){
@@ -176,15 +269,24 @@ function musicDetails(data){
  if(!p)return '';
  const g=data.details.audio_workflow['5'].inputs;
  const guidance=data.details.audio_workflow['12']?.class_type==='AssetForgeAceAPG'?'APG ':'CFG ';
- const check=p.code_check;
- const retry=check?.alternative_pct!=null?'<small>편곡 초안의 반복률 '+check.primary_pct+'% · 대안 '+check.alternative_pct+'% · '+(check.used_alternative?'대안':'첫 초안')+' 사용</small>':'';
+ const check=p.code_check,r=p.reference;
+ const concept=p.concept_id&&p.arrangement==='gemma'?'<h3>공통 편곡 · '+esc(p.concept_id.slice(0,8))+'</h3><small>'+
+   (p.concept_unsaved?'저장 실패':p.concept_reused?'저장한 편곡 사용':'새 편곡 저장')+(p.planner?' · 변주 '+p.variation:'')+
+   (p.opening?'<br>공통 전주 '+p.opening.codes/5+'초 · '+esc(p.opening.direction):'')+'</small>':'';
+ const source=r?'<h3>참고 음원</h3><p>'+esc(r.name)+' · '+(r.mode==='cover'?'원곡 편곡':
+  '음색 참고 · '+refTime(r.start)+' – '+refTime(Math.min(r.seconds,r.start+30))+' · '+Math.round(r.strength*100)+'%')+'</p>':'';
+ const retry=check?.alternative_pct!=null?'<small>기획 코드 중복률 '+check.primary_pct+'% → '+check.alternative_pct+'%'+
+  (check.primary_local!=null?'<br>12초 구간 내 최대 유사도 '+check.primary_local+'% → '+check.alternative_local+'%':'')+
+  '<br>'+(check.used_alternative?'두 번째':'첫 번째')+' 초안으로 합성했습니다.</small>':'';
  return '<h3>사용한 생성 설정</h3><p>'+esc([p.planner?'1.7B 음악 기획':'직접 생성',p.bpm+' BPM',p.keyscale,meterName(p.timesignature),g.steps+'단계',guidance+g.cfg].join(' · '))+
- '</p><small>실제 시드 '+data.details.render_seed+' · 모델 출력 '+p.render_seconds+'초'+(q?.crossfade_ms?' · 루프 연결 '+q.crossfade_ms+' ms':'')+'</small>'+retry+
+ '</p><small>연주 시드 '+data.details.render_seed+' · 모델 출력 '+p.render_seconds+'초'+(q?.crossfade_ms?' · 루프 연결 '+q.crossfade_ms+' ms':'')+'</small>'+concept+retry+source+
  '<h3>'+(p.section_cues?'구간별 편곡':'곡 구성')+(data.spec.lyrics?'과 가사':'')+'</h3><p>'+esc(p.lyrics)+'</p>'+
  (q?'<h3>저장 전 신호 검사</h3><small>저음 20~250 Hz '+q.low_pct+'% · 중음 500 Hz~4 kHz '+q.mid_pct+'%'+
  (q.air_pct!=null?'<br>고역 4~20 kHz '+q.high_pct+'% · 8~20 kHz '+q.air_pct+'%'+
  (q.before?.air_pct!=null?' (보정 전 '+q.before.air_pct+'%)':''):'')+
  '<br>전체 가청 대역에서 각 대역이 차지하는 에너지 비중입니다.</small>'+
+ (q.eq?.treble_cut_db>0?'<small>잡음처럼 이어지는 고역을 최대 '+q.eq.treble_cut_db+' dB 낮췄습니다.</small>':'')+
+ (q.eq?.presence_db>0?'<small>보컬이 더 잘 들리도록 중앙 중역을 최대 '+q.eq.presence_db+' dB 높였습니다.</small>':'')+
  (q.pulse_bpms?.length?'<small>오디오에서 검출한 박동 후보 '+esc(q.pulse_bpms.join(' · '))+' BPM<br>반박과 두 배 박자가 함께 잡힐 수 있습니다.</small>':'')+
  (q.section_change_pct!=null?'<small>10초 구간 사이의 대역별 에너지 분포 변화 평균 '+q.section_change_pct+'%<br>세 음높이에 가장 강한 주파수가 모인 구간 '+q.top_three_pitch_pct+'%</small>':'')+
  '<small class="warning">'+esc(q.warnings.join(' · '))+'</small>':'')
@@ -292,7 +394,7 @@ $('writeLyrics').onclick=async()=>{
  if(!prompt)return toast('먼저 만들 노래를 설명해 주세요.');
  button.disabled=true;button.textContent='작성 중…';
  try{
-  const result=await api('lyrics',{kind:'music',prompt,music_seconds:+val('musicSeconds')});
+  const result=await api('lyrics',spec());
   if(mode==='music'&&song&&val('prompt').trim()===prompt&&!val('lyrics').trim())set('lyrics',result.lyrics);
  }catch(err){toast(err.message)}
  finally{button.disabled=false;button.textContent='가사 만들기';changed()}
@@ -300,8 +402,9 @@ $('writeLyrics').onclick=async()=>{
 $('editor').onsubmit=async e=>{
  e.preventDefault();$('generate').disabled=$('sample').disabled=true;
  try{
+  if(mode==='music'&&uploading)throw Error('참고 음원 준비가 끝난 뒤 생성해 주세요.');
   const data=spec();
-  if(e.submitter===$('sample'))data.music_seconds=30;
+  if(e.submitter===$('sample'))data.music_seconds=isCover()?Math.min(30,musicLength()):30;
   await submit(data)
  }catch(err){toast(err.message)}finally{$('generate').disabled=$('sample').disabled=false}
 };
@@ -325,6 +428,22 @@ document.addEventListener('click',async e=>{
  try{
   if(d.tab)navigate(d.tab);
   if(d.song){song=d.song==='yes';changed()}
+  if(d.refMode){
+   if(d.refMode==='cover'&&reference.seconds<10)throw Error('원곡 편곡은 10초 이상인 음원에서 가능합니다.');
+   refMode=d.refMode;drawReference();changed()
+  }
+  if(d.refId){
+   if(!state.references[d.refId])throw Error('삭제된 음원입니다.');
+   attachReference(state.references[d.refId]);changed();close()
+  }
+  if(d.refDelete&&confirm('참고용 복사본을 삭제할까요? 이 음원을 쓴 프리셋과 재생성에는 다시 연결해야 합니다. 원본과 완성된 곡은 유지됩니다.')){
+   if(reference?.id===d.refDelete){$('refPlayer').pause();$('refPlayer').removeAttribute('src');$('refPlayer').load()}
+   try{await api('music-reference/delete',{id:d.refDelete})}
+   catch(e){if(reference?.id===d.refDelete)$('refPlayer').src='/music-reference/'+reference.id;throw e}
+   delete state.references[d.refDelete];
+   if(reference?.id===d.refDelete){attachReference(null);changed()}
+   referenceLibrary()
+  }
   if(d.mode&&d.mode!==mode)choose(d.mode);
   if(d.switch){
    const from=$('preview').querySelector('audio'),at=from.currentTime,playing=!from.paused;
@@ -343,6 +462,7 @@ document.addEventListener('click',async e=>{
   if(d.preset){const p=state.presets[d.preset];setup(p.kind,p);selected=done().find(x=>x.spec.kind===p.kind)?.id;navigate('studio')}
   if(d.remove&&confirm('프리셋을 삭제할까요?')){await api('preset',{name:d.remove});await refresh()}
   switch(d.action){
+   case 'useReference':await addReference(null,j);break;
    case 'minus':count(qty-1);break;
    case 'plus':count(qty+1);break;
    case 'close':close();break;
@@ -358,14 +478,18 @@ document.addEventListener('click',async e=>{
     const arranged=data.details.music_plan?.arrangement==='gemma';
     const helper=arranged?'Gemma 4 편곡 · ':(data.details.translated??j.spec.ai)?'Gemma 4 · ':'';
     const caption=applied&&applied!==j.spec.prompt?(arranged?'<h3>ACE-Step에 전달한 설명</h3>':'')+'<p>'+esc(applied)+'</p>':'';
-    dialog('생성 정보','<h3>'+esc(state.kinds[j.spec.kind])+' · '+j.created+'</h3><p>'+esc(j.spec.prompt)+'</p><small>시드 '+j.spec.seed+' · '+helper+(j.meta.width?'SDXL 1.0':audioModel(j))+'</small>'+caption+musicDetails(data)+'<small>'+esc(j.file)+'</small><button class="secondary" data-action="reveal">저장 폴더 열기</button>'+(j.meta.music_plan?'<button class="secondary" data-action="alternate">같은 시드로 다른 편곡 생성</button>':''));break}
+    dialog('생성 정보','<h3>'+esc(state.kinds[j.spec.kind])+' · '+j.created+'</h3><p>'+esc(j.spec.prompt)+'</p><small>시드 '+j.spec.seed+' · '+helper+(j.meta.width?'SDXL 1.0':audioModel(j))+'</small>'+caption+musicDetails(data)+'<small>'+esc(j.file)+'</small><button class="secondary" data-action="reveal">저장 폴더 열기</button>'+(j.meta.music_plan&&j.meta.music_plan.reference?.mode!=='cover'?'<button class="secondary" data-action="alternate">같은 시드로 다른 편곡 생성</button>':''));break}
    case 'alternate':{
     const result=await api('music-variant',{id:j.id});
     focusJob=result.ids[0];if($('modal').open)close();
     toast('같은 시드의 다른 편곡을 대기열에 추가했습니다.');await refresh();break}
    case 'load':setup(j.spec.kind,j.spec);toast('시드를 포함한 설정을 불러왔습니다.');break;
-   case 'redo':await submit({...j.spec,seed:null,count:1});break;
-   case 'save':dialog('프리셋 저장','<input id="name" maxlength="48" placeholder="프리셋 이름"><button class="primary" data-action="store">저장</button>');$('name').focus();break;
+   case 'redo':{
+    const next={...j.spec,seed:null,count:1};
+    // Fresh takes use today's planner default. Keep deliberate A/B variants.
+    if(!j.meta.music_plan?.concept_id&&next.music_model==='ace_step_15_xl_sft'&&next.ai&&!next.lyrics&&!j.variant_of&&!j.comparison)delete next.music_planner;
+    await submit(next);break}
+   case 'save':if(mode==='music'&&uploading)throw Error('참고 음원 준비 중입니다.');dialog('프리셋 저장','<input id="name" maxlength="48" placeholder="프리셋 이름"><button class="primary" data-action="store">저장</button>');$('name').focus();break;
    case 'store':{
     const name=val('name').trim();
     if(!name||!spec().prompt)throw Error('프롬프트와 이름을 입력하세요.');
