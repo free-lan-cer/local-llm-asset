@@ -32,6 +32,7 @@ lock = threading.RLock()
 health = dict(gemma=False,comfy=False,gpu='',free=0,total=0)
 child = None
 stopping = False
+writing_lyrics = False
 
 
 def save():
@@ -95,7 +96,30 @@ def select_folder():
 
 
 def post(route,data):
-    global stopping
+    global stopping, writing_lyrics
+    if route=='/api/lyrics':
+        spec = Spec.model_validate(data)
+        if spec.kind!='music':
+            raise ValueError('음악 설명을 입력해 주세요.')
+        with lock:
+            if stopping or writing_lyrics or any(j['status'] in ('queued','running') for j in jobs.values()):
+                raise ValueError('현재 생성이 끝난 뒤 가사를 만들어 주세요.')
+            writing_lyrics = True
+        try:
+            result = engine.gemma(
+                f'{spec.prompt}\nDuration {spec.music_seconds or 120:g} seconds',
+                'Write original singable lyrics in the requested language, default Korean. '
+                'Use short lines with [Verse] and [Chorus] tags. Fit the duration. '
+                'Use no existing songs, quotations or commentary. Return JSON with lyrics.',
+                {'type':'object','properties':{'lyrics':{'type':'string'}},'required':['lyrics']},
+                spec.seed or 0)
+        finally:
+            with lock:
+                writing_lyrics = False
+        lyrics = result['lyrics'].strip()
+        if not lyrics or len(lyrics)>3500:
+            raise ValueError('가사 길이를 확인해 주세요.')
+        return {'lyrics':lyrics}
     if route=='/api/music-plan':
         from music_plan import make_plan
         spec = Spec.model_validate(data)
@@ -127,12 +151,28 @@ def post(route,data):
     with lock:
         if stopping:
             raise ValueError('종료 중입니다.')
-        if route=='/api/jobs':
+        if route in ('/api/jobs','/api/music-variant'):
+            if writing_lyrics:
+                raise ValueError('가사 작성이 끝난 뒤 생성해 주세요.')
+            source = None
+            if route=='/api/music-variant':
+                source = jobs.get(data.get('id'))
+                if not source or source['status']!='done' or not source['details'].get('music_plan'):
+                    raise ValueError('완성된 ACE-Step 음악을 선택해 주세요.')
+                for existing in jobs.values():
+                    if existing.get('variant_of')==source['id'] and existing['status'] in ('queued','running'):
+                        return {'ids':[existing['id']]}
+                details = source['details']
+                data = dict(source['spec'], count=1, music_compare=False,
+                            seed=details.get('render_seed',source['spec']['seed']),
+                            music_planner=not details['music_plan']['planner'])
             spec = Spec.model_validate(data)
             if pending.qsize()+spec.count>48:
                 raise ValueError('대기열이 가득 찼습니다.')
             ids = []
             for j in batch_jobs(spec,config['root']):
+                if source:
+                    j['variant_of'] = source['id']
                 jobs[j['id']] = j
                 ids.append(j['id'])
                 pending.put(j)
@@ -158,7 +198,7 @@ def post(route,data):
             config['root'] = str(path.resolve())
             save()
         elif route=='/api/stop':
-            if any(j['status'] in ('queued','running') for j in jobs.values()):
+            if writing_lyrics or any(j['status'] in ('queued','running') for j in jobs.values()):
                 raise ValueError('생성이 끝난 뒤 종료해 주세요.')
             stopping = True
             threading.Timer(.6,server.shutdown).start()

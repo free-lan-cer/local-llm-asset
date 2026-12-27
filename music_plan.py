@@ -18,6 +18,41 @@ INSTRUMENTS = {
     'harp':r'\bharp\b|하프', 'synth lead':r'synth lead|신스\s*리드',
 }
 
+# An archive-style recording and a clean performance on vintage instruments
+# are different requests. Only clarify the latter when the brief asks for it.
+FILTERED = re.compile(r'\blo[- ]?fi\b|muffled|low[- ]?pass|band[- ]?limited|bitcrush|underwater|cassette|dusty|vinyl|먹먹|카세트|로파이', re.I)
+VINTAGE_MIDI = re.compile(r'\b(?:midi|rompler|sound[ -]?canvas)\b|미디', re.I)
+BRIGHT_ATTACK = re.compile(r'\b(?:crisp|punchy|bright|piercing|sparkling|brilliant)\b|선명|또렷|쨍한', re.I)
+ATTACK_SOURCE = re.compile(r'\b(?:piano|trumpet|brass|snare|drums?|cymbals?|hi[- ]?hats?)\b|피아노|트럼펫|브라스|스네어|드럼|심벌', re.I)
+
+
+def expects_bright_attacks(text):
+    return bool(BRIGHT_ATTACK.search(text) and ATTACK_SOURCE.search(text) and not FILTERED.search(text))
+
+
+def expects_melodic_changes(text):
+    movement = re.search(r'arpeggio|counterpoint|call[- ]and[- ]response|piano runs|melodic variation|속주|대위|아르페지오|선율 변화', text, re.I)
+    sustained = re.search(r'\b(?:drone|pedal tone|single note|ostinato)\b|드론|지속음', text, re.I)
+    return bool(movement and not sustained)
+
+
+def render_caption(text):
+    vintage = re.search(r'\b(?:retro|vintage|nostalgic|rompler|sound[ -]?canvas)\b|레트로|복고', text, re.I)
+    excluded_midi = re.search(r'\b(?:no|without|avoid)\s+(?:retro\s+)?midi\b', text, re.I)
+    if not (vintage and VINTAGE_MIDI.search(text) and expects_bright_attacks(text)) or excluded_midi:
+        return text
+    # Put the requested players and articulation first. Keep the rest of the
+    # brief, including its exclusions, in order. Do not invent instruments.
+    clauses = [part.strip() for part in text.split(',') if part.strip()]
+    attacks, rest = [], []
+    for part in clauses:
+        if re.fullmatch(r'(?:authentic\s+)?(?:retro|vintage)\s+midi\s+sound[.!]?', part, re.I):
+            part = 'vintage MIDI instrument patches'
+        audible = ATTACK_SOURCE.search(part) and BRIGHT_ATTACK.search(part)
+        excluded = re.search(r'\b(?:no|without|avoid|exclude)\b', part, re.I)
+        (attacks if audible and not excluded else rest).append(part)
+    return ', '.join(attacks + rest).rstrip(' .') + '. Clean direct recording with clear upper harmonics.'
+
 
 def tempo(text):
     match = BPM.search(text)
@@ -103,7 +138,22 @@ def make_plan(spec):
         loop = loop == 'on'
     # Reserve real music for a transition without shortening the requested export.
     render_seconds = min(600, math.ceil(seconds)+(max(5, math.ceil(seconds*.05)) if loop else 0))
+    lyrics = spec.get('lyrics','').strip()
+    language = 'unknown'
+    if lyrics:
+        if re.search(r'[가-힣]',lyrics):
+            language = 'ko'
+        elif re.search(r'[ぁ-ヿ]',lyrics):
+            language = 'ja'
+        elif re.search(r'[一-鿿]',lyrics):
+            language = 'zh'
+        elif re.search(r'[a-zA-Z]',lyrics):
+            language = 'en'
+        if not SECTION.search(lyrics):
+            lyrics = '[Verse]\n'+lyrics
+    else:
+        lyrics = sections(text, spec.get('structure',''), loop, seconds)
     return dict(bpm=bpm, bpm_source=tempo_from, keyscale=key, key_source=key_from,
                 timesignature=meter, loop=loop, render_seconds=render_seconds,
-                lyrics=sections(text, spec.get('structure',''), loop, seconds),
+                lyrics=lyrics, language=language,
                 planner=spec.get('music_planner',True))

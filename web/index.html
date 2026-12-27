@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ko"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Asset Forge · 로컬 에셋 스튜디오</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/style.css">
+<title>Asset Forge · 로컬 에셋 스튜디오</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/style.css?v=music2">
 </head><body>
 <header><div class="wrap bar"><a class="brand" href="/"><img src="/logo.svg" alt="">Asset Forge</a>
 <nav id="nav"><button data-tab="studio"><i data-i="studio"></i>생성 스튜디오</button><button data-tab="library"><i data-i="grid"></i>보관함</button><button data-tab="queue"><i data-i="queue"></i>작업 대기열 <span id="badge"></span></button><button data-tab="presets"><i data-i="bookmark"></i>프리셋</button></nav>
@@ -21,46 +21,35 @@
 <div class="heading line"><h1 id="title">생성 스튜디오</h1><div class="line pageLinks"><a href="/avatar" target="_blank" rel="noopener" class="avatarLink"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0M19 4h4m-2-2v4"/></svg>3D 아바타</a><button id="folder" class="muted" data-action="open"></button></div></div>
 <section id="studio" class="workspace">
 <form id="editor" class="panel">
-<div class="segments" id="modes"><button type="button" data-mode="image"><i data-i="image"></i>이미지</button><button type="button" data-mode="sfx"><i data-i="wave"></i>효과음</button><button type="button" data-mode="music"><i data-i="music"></i>배경음악</button></div>
+<div class="segments" id="modes"><button type="button" data-mode="image"><i data-i="image"></i>이미지</button><button type="button" data-mode="sfx"><i data-i="wave"></i>효과음</button><button type="button" data-mode="music"><i data-i="music"></i>음악</button></div>
 <div class="row" id="typeRow"><label id="kindLabel"><span id="kindTitle">에셋 유형</span><select id="kind"></select></label><label id="styleLabel">화풍<select id="style"></select></label>
 <label id="soundLabel">저장 형식<select id="sound"><option value="wav">WAV</option><option value="ogg">OGG Vorbis</option></select></label></div>
-<div id="musicHeader" hidden><div class="line"><b>연주곡 만들기</b><span id="modelBadge"></span></div><small>장르, 악기, 연주 방식과 원하는 전개를 자유롭게 적어 주세요.</small></div>
+<div id="musicHeader" class="segments" hidden>
+<button type="button" data-song="no" aria-pressed="true">배경음악</button>
+<button type="button" data-song="yes" aria-pressed="false">노래</button>
+</div>
 <input id="custom" placeholder="화풍 설명 (영어 권장)" maxlength="320">
 <div><div class="line"><label for="prompt">프롬프트</label><button type="button" class="small" data-action="example" title="예시 프롬프트"><i data-i="dice"></i>예시</button></div>
 <textarea id="prompt" maxlength="1200" rows="4" required placeholder="만들고 싶은 에셋을 설명해 주세요."></textarea>
-<div class="line under" id="promptTools"><label class="toggle" id="aiLabel"><input type="checkbox" id="ai" checked><span></span><span id="helper"></span></label><span id="promptMode" hidden></span><span id="chars"></span></div></div>
-<div id="planPanel" hidden>
- <div class="line"><b>생성 설정</b><button class="small" type="button" data-action="editPlan">수정 <i data-i="sliders"></i></button></div>
- <div id="planTags" aria-live="polite"></div><small id="planText"></small>
- <label class="toggle"><input id="compare" type="checkbox"><span></span>두 가지 편곡 비교</label>
- <small id="compareHelp">같은 시드로 음악 기획 버전과 직접 생성 버전을 한 곡씩 만듭니다.</small>
+<div class="line under" id="promptTools"><label class="toggle" id="aiLabel"><input type="checkbox" id="ai" checked><span></span><span id="helper"></span></label><span id="chars"></span></div></div>
+<div id="lyricsLabel" hidden><div class="line"><label for="lyrics">가사</label><button type="button" class="small" id="writeLyrics">가사 만들기</button></div><textarea id="lyrics" rows="5" maxlength="3500" placeholder="직접 입력하거나 프롬프트로 가사를 만들어 보세요."></textarea></div>
+<div id="musicLength" class="row" hidden>
+<label>길이 (초)<input id="musicSeconds" type="number" min="10" max="600" step="1" required value="120"></label>
+<label id="loopLabel" class="toggle"><input type="checkbox" id="loop"><span></span>게임용 반복 재생</label>
 </div>
-<div class="row"><label id="resolution">출력 크기<select id="size"></select></label>
+<div class="row" id="assetSize"><label id="resolution">출력 크기<select id="size"></select></label>
 <label id="length">길이 (초)<input id="duration" type="number" min=".2" max="10" step=".05" value="2"></label>
-<label id="barLabel">길이 (초)<input id="musicSeconds" type="number" min="10" max="600" step="1" value="120"></label>
-<label id="qtyLabel">생성 수량<div id="stepper"><button type="button" data-action="minus" aria-label="수량 줄이기">−</button><output id="qty">1</output><button type="button" data-action="plus" aria-label="수량 늘리기">+</button></div></label><label id="pairLabel" hidden>생성 수량<output>2곡 · 순차 생성</output></label></div>
+<label id="qtyLabel">생성 수량<div id="stepper"><button type="button" data-action="minus" aria-label="수량 줄이기">−</button><output id="qty">1</output><button type="button" data-action="plus" aria-label="수량 늘리기">+</button></div></label></div>
 <div class="row" id="dimensions"><label>가로 (px)<input type="number" id="width" min="16" max="4096"></label><label>세로 (px)<input type="number" id="height" min="16" max="4096"></label></div>
 <details id="more"><summary><i data-i="sliders"></i>고급 설정<i data-i="down"></i></summary>
-<div id="musicOptions" hidden>
-<label id="musicModelLabel">음악 생성 모델<select id="musicModel"><option value="ace_step_15_xl_sft">ACE-Step 1.5 XL SFT</option><option value="ace_step_15">ACE-Step 1.5 Turbo</option><option value="stable_audio">Stable Audio 3</option></select></label>
-<div id="storage" class="row"></div><div id="translator"></div>
-</div>
 <div class="row">
 <label>시드<input type="number" id="seed" min="0" max="2147483647" placeholder="무작위"></label>
-<label id="bpmLabel">BPM<input type="number" id="bpm" min="30" max="300" placeholder="설명에서 추출"></label>
 <label id="stepsLabel">샘플링 단계<input type="number" min="8" max="50" id="steps" value="24"></label></div>
-<div id="aceOptions" hidden>
-<div class="row"><label>조성<select id="keyscale"></select></label><label>박자<select id="meter"><option value="">자동</option><option value="4">4/4</option><option value="3">3/4</option><option value="2">2/4</option><option value="6">6/8</option></select></label></div>
-<div class="row"><label>게임 루프<select id="loopMode"><option value="auto">설명에서 감지</option><option value="on">켜기</option><option value="off">끄기</option></select></label><label id="plannerLabel">생성 방식<select id="planner"><option value="on">1.7B 음악 기획</option><option value="off">직접 생성</option></select></label></div>
-<label>곡 구성 · 선택<textarea id="structure" maxlength="800" rows="4" placeholder="[Intro - piano]&#10;[Main Theme - brass]&#10;[Climax - full band]"></textarea></label>
-<small>비우면 설명에서 구간을 구성합니다. 직접 작성할 때는 [구간 - 연주 지시] 형식을 사용하세요.</small>
-<div class="row"><label id="cfgLabel">CFG<input id="musicCfg" type="number" min="1" max="10" step="0.1"></label><label id="musicStepsLabel">단계<input id="musicSteps" type="number" min="20" max="80"></label><label id="temperatureLabel">기획 온도<input id="temperature" type="number" min="0.1" max="1.5" step="0.01"></label></div>
-<small id="musicHelp">8GB GPU에서 XL은 시간이 걸리고 메모리가 부족할 수 있습니다. BPM과 곡 구성은 모델에 전달하는 지시입니다.</small>
-</div>
 <div id="imageFields"><div class="row"><label>저장 형식<select id="format"><option value="png">PNG</option><option value="webp">WebP</option></select></label>
 <label class="toggle"><input type="checkbox" id="alpha"><span></span>배경 투명화</label></div>
 <label>제외할 요소<textarea id="negative" rows="2" maxlength="600"></textarea></label></div></details>
-<div class="actions"><button id="generate" class="primary" type="submit"><i data-i="spark"></i><span id="generateText">에셋 생성</span></button><button type="button" class="square" data-action="save" title="현재 설정을 프리셋으로 저장"><i data-i="bookmark"></i></button></div>
+<div class="actions"><button type="submit" id="sample" class="secondary" hidden>30초 시안</button><button id="generate" class="primary" type="submit"><i data-i="spark"></i><span id="generateText">에셋 생성</span></button><button type="button" class="square" data-action="save" title="현재 설정을 프리셋으로 저장"><i data-i="bookmark"></i></button></div>
+<small id="sampleNote" hidden>30초 시안도 전체 곡과 같은 XL 모델을 사용합니다. 길이를 바꾸면 편곡과 멜로디가 달라질 수 있습니다.</small>
 </form>
 <div class="right">
 <div id="preview" class="panel"></div>
@@ -70,4 +59,4 @@
 <section id="other" hidden></section></main>
 <dialog id="modal"><div class="line"><h2 id="modalTitle"></h2><button data-action="close" title="닫기"><i data-i="close"></i></button></div><div id="modalBody"></div></dialog>
 <div id="toast" role="status" hidden></div>
-<script src="/app.js"></script></body></html>
+<script src="/app.js?v=music2"></script></body></html>

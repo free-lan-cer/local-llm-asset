@@ -55,6 +55,8 @@ class Spec(BaseModel):
     sound: Literal['wav','ogg'] = 'wav'
     music_model: Literal['ace_step_15','ace_step_15_xl_sft','stable_audio'] = 'stable_audio'
     music_planner: bool = True
+    lyrics: str = Field(default='',max_length=3500)
+    music_master: bool = False
     music_compare: bool = False
     keyscale: str = Field(default='',pattern=r'^$|^[A-G](#|b)? (major|minor)$')
     meter: Literal['','2','3','4','6'] = ''
@@ -73,6 +75,8 @@ class Spec(BaseModel):
 
     @model_validator(mode='after')
     def check_music_duration(self):
+        if self.lyrics and (self.kind not in MUSIC or self.music_model=='stable_audio'):
+            raise ValueError('가사는 ACE-Step 음악에서 사용할 수 있습니다.')
         if self.music_compare and (self.kind not in MUSIC or self.music_model=='stable_audio' or self.count!=2):
             raise ValueError('두 방식 비교는 ACE-Step 음악 2곡에만 적용할 수 있습니다.')
         if self.kind in MUSIC and self.music_model == 'stable_audio' and self.music_seconds is not None and self.music_seconds > 380:

@@ -161,19 +161,18 @@ dialog img{max-height:75vh;max-width:84vw;display:block}
 .avatarLink:hover{background:#392d56}
 @media(max-width:570px){.pageLinks{gap:10px}#folder span,#folder svg:last-child{display:none}.avatarLink{padding:6px 8px}}
 
-#musicHeader b{font-size:18px;letter-spacing:-.4px}
-#modelBadge{font-size:12px;color:#c8adff}
-#musicHeader small,#musicHelp,#translator,#aceOptions>label,#musicOptions>label{display:block;margin-top:12px}
-#musicHeader small,#planPanel small,#aceOptions small{font-size:12px;line-height:1.6;word-break:keep-all}
-#planPanel{padding:15px;border:1px solid #423752;border-radius:12px;background:#211e2c;display:grid;gap:10px;font-size:13px}
-#planPanel button{color:#cfb8ff}
-#planPanel .toggle{border-top:1px solid #3c344c;padding-top:13px;cursor:pointer}
-#planTags,.tags{display:flex;gap:6px;flex-wrap:wrap}
-#planTags span,.tags span{font-size:12px;line-height:1.55;background:#372c4f;color:#d9c5ff;border-radius:6px;padding:3px 7px}
-#planText{overflow-wrap:anywhere;white-space:pre-wrap}
-#pairLabel output{display:flex;align-items:center;border:1px solid #373841;border-radius:9px;height:44px;margin-top:9px;padding:0 12px;color:#c7b6ed;background:#171520}
-#aceOptions small{display:block;margin-top:8px}
-#structure{line-height:1.5;font-size:13px}
+#musicHeader{background:transparent;padding:0;gap:8px}
+#musicHeader button{border:1px solid #393944}
+#musicHeader button.active{border-color:#785ab0}
+#musicLength{align-items:center}
+#loopLabel{margin-top:27px;justify-content:center}
+#sample{height:49px;padding:0 12px;font-size:13px}
+#sampleNote{font-size:12px;word-break:keep-all;margin-top:-10px}
+#writeLyrics{color:#c7b2ff}
+#promptTools{justify-content:space-between}
+#chars{margin-left:auto}
+.tags{display:flex;gap:6px;flex-wrap:wrap}
+.tags span{font-size:12px;line-height:1.55;background:#372c4f;color:#d9c5ff;border-radius:6px;padding:3px 7px}
 .musicResult{padding:0 20px 18px}
 .musicResult .line{flex-wrap:wrap;gap:11px}
 .musicResult .secondary{font-size:12px;height:34px;padding:0 9px}
