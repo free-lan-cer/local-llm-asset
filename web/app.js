@@ -21,9 +21,11 @@ const paths={
 const icon=n=>'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[n]+'"/></svg>';
 document.querySelectorAll('[data-i]').forEach(x=>x.outerHTML=icon(x.dataset.i));
 const esc=x=>String(x??'').replace(/[&<>"']/g,s=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[s]));
-const groups={image:['background','character','sprite','icon','effect','ui'],sfx:['attack','magic','explosion'],music:['music','theme','battle','boss']};
+const groups={image:['image','model','background','character','sprite','icon','effect','ui'],sfx:['attack','magic','explosion'],music:['music','theme','battle','boss']};
 const typeOf=k=>Object.keys(groups).find(m=>groups[m].includes(k));
 const examples={
+ image:'은발의 성인 별빛 마법사 한 명, 머리부터 부츠까지 전신. 남색 코트와 금색 브로치, 초승달 지팡이. 일본 애니 게임 원화, 깔끔한 선과 셀 채색, 아이보리 배경.',
+ model:'은색 단발머리와 청록색 눈, 남색 로브와 하늘색 목도리, 금색 장식, 초승달 지팡이와 뾰족한 모자를 쓴 SD 마법사',
  music:'High-speed Japanese arcade boss theme, 190 BPM, D minor, cascading acoustic piano runs, bright synth brass lead, melodic electric bass, tight acoustic drums. Alternate the brass melody with piano responses, then build to a full-band climax. Instrumental, seamless loop.',
  background:'해 질 녘 황금빛 구름 아래, 청록색 강이 굽이치는 계곡과 절벽 위의 고대 성. 멀리 보이는 산맥과 들꽃이 핀 언덕.',
  character:'에메랄드색 후드와 금빛 머리띠를 두른 은발의 엘프 궁수, 숲의 아침 햇살',
@@ -38,7 +40,6 @@ const examples={
  battle:'긴박한 추격전. 빠른 현악 오스티나토와 타악기, 힘 있는 저음, 긴장과 해소가 교차하는 멜로디, 중반의 새로운 악기 구성. 보컬 없는 연주곡.',
  boss:'최종 보스전. 어두운 단조, 강렬한 금관과 현악, 웅장한 타악기. 긴장감 있는 도입부터 급격한 고조와 극적인 클라이맥스, 어두운 여운. 보컬 없는 연주곡.'
 };
-const sizes={background:[1280,768],character:[832,1152],sprite:[256,256],icon:[256,256],effect:[512,512],ui:[1152,768]};
 let state,tab='studio',mode='image',selected,focusJob,lastView='',lastList='',timer,qty=1,loading=false;
 const drafts={};
 const find=id=>state.jobs.find(j=>j.id===id);
@@ -50,14 +51,16 @@ function comparisonPair(){
  return pair.every(j=>j?.status==='done'&&j.meta.music_plan)?pair:[]
 }
 function latestByKind(){
+ if(mode==='image')return done().filter(j=>typeOf(j.spec.kind)==='image').slice(0,6);
  const seen=new Set();
  return done().filter(j=>{const k=j.spec.kind;if(typeOf(k)!==mode||seen.has(k))return false;seen.add(k);return true})
 }
 const active=j=>j&&['running','queued'].includes(j.status);
 const title=j=>j.title||j.spec.prompt;
-const size=j=>j.meta.width?j.meta.width+' × '+j.meta.height:j.meta.seconds+'초';
+const size=j=>j.meta.triangles?j.meta.triangles.toLocaleString()+' 삼각형':j.meta.width?j.meta.width+' × '+j.meta.height:j.meta.seconds+'초';
 const ext=j=>j.file.split('.').pop().toUpperCase();
-const audioModel=j=>j.meta.model?(j.meta.model.includes('xl_sft')?'ACE-Step 1.5 XL SFT':j.meta.model.includes('acestep')?'ACE-Step 1.5 Turbo':j.meta.model.includes('_medium')?'Stable Audio 3 Medium':'Stable Audio 3 Small')+(j.meta.audio_issue?' · 신호 오류, 재생성 필요':''):typeOf(j.spec.kind)!=='image'?'기존 합성':'';
+const audioModel=j=>typeOf(j.spec.kind)==='image'?'':j.meta.model?(j.meta.model.includes('xl_sft')?'ACE-Step 1.5 XL SFT':j.meta.model.includes('acestep')?'ACE-Step 1.5 Turbo':j.meta.model.includes('_medium')?'Stable Audio 3 Medium':'Stable Audio 3 Small')+(j.meta.audio_issue?' · 신호 오류, 재생성 필요':''):'기존 합성';
+const visualModel=j=>j.spec.kind==='model'?'정적 GLB':j.meta.model?.includes('animagine')?'Animagine XL 4.0 Opt':'SDXL 1.0';
 function toast(msg){
  clearTimeout(timer);$('toast').textContent=msg;show('toast',true);timer=setTimeout(()=>show('toast',false),4200)
 }
@@ -172,7 +175,7 @@ const planned=j=>j.meta.music_plan?.planner?'음악 기획':'직접 생성';
 const meterName=m=>m==='6'?'6/8':m+'/4';
 function count(n){
  qty=Math.max(1,Math.min(8,n));$('qty').textContent=qty;
- $('generateText').textContent=mode==='music'?'전체 곡 생성':'에셋 생성'
+ $('generateText').textContent=mode==='music'?'전체 곡 생성':mode==='image'?(val('kind')==='model'?'3D 모델 생성':'이미지 생성'):'에셋 생성'
 }
 function changed(){
  const music=mode==='music';
@@ -189,14 +192,24 @@ function changed(){
   $('fitLyrics').textContent='한 행에 두 마디씩 여유 있게 · '+refTime(roomy)+'로 변경'
  }
  $('helper').textContent=$('ai').checked?'Gemma로 프롬프트 다듬기':'원문 사용 · 영어 권장';
- show('typeRow',!music);show('musicHeader',music);show('assetSize',!music);
+ const img=mode==='image',mesh=img&&val('kind')==='model';
+ show('imageHeader',img);show('typeRow',mode==='sfx');show('musicHeader',music);show('assetSize',!music);
+ show('imageHint',img);
+ show('modelOptions',mesh);
+ $('imageHint').textContent=mesh?'의상·머리·장비·색을 적어 주세요. 사람형 부품을 조합한 회전 가능한 모델로 저장합니다. 리깅은 포함되지 않습니다.':
+  '인물은 기본 정면 전신입니다. 측면, 뒷모습, 상반신 등 원하는 구도와 화풍을 적어 주세요.';
+ for(const b of document.querySelectorAll('[data-output]')){
+  const on=(b.dataset.output==='model')===mesh;
+  b.classList.toggle('active',on);b.setAttribute('aria-pressed',on)
+ }
+ for(const k of ['resolution','imageFields','stepsLabel'])show(k,img&&!mesh);
  show('musicReference',music);
  show('variationTools',music&&!isCover()&&plannerOverride()!==false);
  $('nextVariation').title=directBgm()?'악기와 편곡 지시를 유지하고 새 시드로 생성합니다':'전주 기획을 유지하고 이어지는 멜로디를 바꿉니다';
  $('variationLabel').textContent='변주 '+variation;
  $('prevVariation').disabled=variation<=1;
  $('nextVariation').disabled=variation>=2147483647;
- show('more',!music);show('aiLabel',!music);show('musicLength',music&&!isCover());
+ show('more',!music);show('aiLabel',!music&&!mesh);show('musicLength',music&&!isCover());
  $('musicTime').textContent=music&&+val('musicSeconds')>0?refTime(+val('musicSeconds'))+' / 16:40':'최대 16:40';
  show('lyricsLabel',music&&song);show('loopLabel',music&&!song&&!isCover());
  show('sample',music&&(!isCover()||musicLength()>30));show('sampleNote',!$('sample').hidden);
@@ -212,45 +225,51 @@ function changed(){
   b.classList.toggle('active',active);b.setAttribute('aria-pressed',active)
  });
  count(qty);
- show('custom',mode==='image'&&val('style')==='직접 설정');
- show('dimensions',mode==='image'&&val('size')==='custom');
+ if(img){
+  $('prompt').placeholder=mesh?examples.model:'예) 은발 여성 기사의 전신, 청록색 갑옷과 흰 망토. 반실사 게임 일러스트, 차가운 아침빛.';
+  $('helper').textContent=$('ai').checked?'로컬 Gemma로 구도·번역 확인':'원문 사용 · 영어 권장'
+ }
+ show('dimensions',img&&!mesh&&val('size')==='custom');
  for(const id of ['width','height','duration','musicSeconds','steps','lyrics'])$(id).disabled=!!$(id).closest('[hidden]')
 }
 function setup(kind,s={}){
  mode=typeOf(kind);
  const img=mode==='image',music=mode==='music';
  document.querySelectorAll('[data-mode]').forEach(b=>b.classList.toggle('active',b.dataset.mode===mode));
- $('kind').innerHTML=opts(groups[mode].map(k=>[k,state.kinds[k]]));set('kind',kind);
- for(const k of ['styleLabel','resolution','imageFields','stepsLabel']) show(k,img);
+ $('kind').innerHTML=opts(groups[mode].map(k=>[k,state.kinds[k]]));set('kind',img&&kind!=='model'?'image':kind);
  show('soundLabel',!img);show('length',mode==='sfx');
  song=!!s.lyrics;
  musicSettings=music?s:{};
  variation=musicSettings.music_variation??1;
  set('lyrics',s.lyrics);
  $('loop').checked=s.loop_mode==='on'||(s.loop_mode!=='off'&&/loop|루프|반복 재생/i.test(s.prompt||''));
- $('prompt').rows=music?5:4;
- set('prompt',s.prompt??(music?'':examples[kind]));set('seed',s.seed);set('negative',s.negative??state.negative);
- set('steps',s.steps??24);set('duration',s.duration??(kind==='attack'?1.2:kind==='explosion'?5:2));
+ $('prompt').rows=music?5:img?7:4;
+ let text=s.prompt??(music||img?'':examples[kind]);
+ if(img&&s.style&&s.style!=='판타지 일러스트'&&!text.includes(s.style))text+='\n'+s.style;
+ set('prompt',text);set('seed',s.seed);set('negative',s.negative??state.negative);
+ set('steps',s.steps??28);set('duration',s.duration??(kind==='attack'?1.2:kind==='explosion'?5:2));
  set('musicSeconds',Math.round(s.music_seconds??120));set('format',s.format??'png');set('sound',s.sound??'wav');
  attachReference(music&&s.reference_id?(state.references[s.reference_id]||{id:s.reference_id,missing:true}):null,s);
  $('ai').checked=s.ai??!music;$('alpha').checked=s.alpha??['sprite','effect'].includes(kind);
  if(img){
-  const style=s.style??(kind==='sprite'?'픽셀 아트':'판타지 일러스트');
-  set('style',state.styles.includes(style)?style:'직접 설정');set('custom',state.styles.includes(style)?'':style);
-  const [w,h]=sizes[kind],choices=[...new Set([w+'x'+h,'1024x1024','512x512','256x256','128x128','1280x720','1920x1080'])];
-  $('size').innerHTML=opts([...choices.map(v=>[v,v.replace('x',' × ')]),['custom','직접 입력']]);
-  const chosen=(s.width||w)+'x'+(s.height||h);
-  set('size',choices.includes(chosen)?chosen:'custom');set('width',s.width||w);set('height',s.height||h)
+  const choices=['768x1344','832x1216','1024x1024','1344x768','512x512','256x256','128x128','1280x720','1920x1080'];
+  $('size').innerHTML=opts([['auto','자동 · 구도에 맞게'],...choices.map(v=>[v,v.replace('x',' × ')]),['custom','직접 입력']]);
+  const chosen=s.width+'x'+s.height;
+  set('size',!s.width&&!s.height?'auto':choices.includes(chosen)?chosen:'custom');set('width',s.width||1024);set('height',s.height||1024)
  }
  count(s.count||1);changed();
- $('recentTitle').textContent=music?'최근 음악':'유형별 최근 '+(img?'이미지':'효과음');
+ $('recentTitle').textContent=music?'최근 음악':img?'최근 이미지 및 모델':'최근 효과음';
  lastList='';draw()
 }
 function spec(){
  let d={kind:val('kind'),prompt:val('prompt').trim(),seed:val('seed')===''?null:+val('seed'),count:qty,ai:$('ai').checked};
  if(mode==='image'){
-  const dims=val('size')==='custom'?[val('width'),val('height')]:val('size').split('x');
-  Object.assign(d,{style:val('style')==='직접 설정'?val('custom'):val('style'),steps:+val('steps'),negative:val('negative'),alpha:$('alpha').checked,format:val('format'),width:+dims[0],height:+dims[1]})
+  if(d.kind==='model')return {...d,ai:true};
+  Object.assign(d,{steps:+val('steps'),negative:val('negative'),alpha:$('alpha').checked,format:val('format')});
+  if(val('size')!=='auto'){
+   const dims=val('size')==='custom'?[val('width'),val('height')]:val('size').split('x');
+   Object.assign(d,{width:+dims[0],height:+dims[1]})
+  }
  }else if(mode==='music'){
   const previous=musicSettings;
   const lyrics=song?val('lyrics').trim():'';
@@ -269,7 +288,7 @@ function spec(){
 }
 function thumb(j){
  const m=typeOf(j.spec.kind);
- return '<span class="thumb '+(j.spec.alpha?'check ':'')+(j.id===selected?'selected ':'')+(m==='image'?'':'audio')+'">'+
+ return '<span class="thumb '+(j.spec.alpha?'check ':'')+(j.meta.height>j.meta.width||j.spec.kind==='model'?'vertical ':'')+(j.id===selected?'selected ':'')+(m==='image'?'':'audio')+'">'+
  (m==='image'?'<img alt="'+esc(title(j))+'" loading="lazy" src="/thumb/'+j.id+'">':icon(m==='music'?'music':'wave'))+'</span>'
 }
 function musicResult(j){
@@ -325,11 +344,14 @@ function preview(j){
  const running=state.jobs.find(x=>x.status==='running')||find(focusJob);
  let msg=running&&running.status!=='done'&&running.status!=='cancelled'?'<div class="status">'+(active(running)?'<i class="spin"></i>':'')+esc(running.stage)+'</div>':'';
  if(!j)return '<div class="stage">'+(msg||'생성한 에셋이 여기에 표시됩니다.')+'</div>';
- const m=typeOf(j.spec.kind),img=m==='image',url='/file/'+j.id;
- return '<div class="stage '+(img?(j.spec.alpha?'check':''):'audio')+'">'+(img?
+ const m=typeOf(j.spec.kind),img=m==='image',mesh=j.spec.kind==='model',url='/file/'+j.id;
+ const shape=mesh?'modelStage':img&&j.meta.height>j.meta.width?'tallStage':'';
+ if(j.meta.warning)msg+='<small class="warning visualWarning">'+esc(j.meta.warning)+'</small>';
+ return '<div class="stage '+shape+' '+(img?(j.spec.alpha?'check':''):'audio')+'">'+(mesh?
+ '<div class="viewer" data-model="'+j.id+'"><img src="/thumb/'+j.id+'" alt="3D 모델 미리보기"></div><small class="orbitTip">드래그로 회전 · 휠로 확대</small>':img?
  '<img src="'+url+'" alt="'+esc(title(j))+'"><button class="zoom" title="크게 보기" data-action="zoom">'+icon('zoom')+'</button>':
  '<div class="audioBox">'+icon(m==='music'?'music':'wave')+'<h2 class="clip">'+esc(title(j))+'</h2><audio controls '+(m==='music'&&j.meta.music_plan?.loop!==false?'loop':'')+' src="'+url+'"></audio></div>')+
- '<span class="chip">'+icon(img?'image':m==='music'?'music':'wave')+state.kinds[j.spec.kind]+'</span></div>'+
+ '<span class="chip">'+icon(img?'image':m==='music'?'music':'wave')+(img?visualModel(j):state.kinds[j.spec.kind])+'</span></div>'+
  '<div class="infobar"><div class="info"><h2>'+esc(title(j))+'</h2><small>'+size(j)+' &nbsp; · &nbsp; '+ext(j)+' &nbsp; · &nbsp; '+(j.size/1048576<1?Math.ceil(j.size/1024)+' KB':(j.size/1048576).toFixed(2)+' MB')+(audioModel(j)?' · '+audioModel(j):'')+'</small></div>'+
  '<div class="toolset"><button class="use" data-action="load" title="설정 불러오기">'+icon('sliders')+'<span>설정 불러오기</span></button><button data-action="redo" title="새 시드로 재생성">'+icon('redo')+'</button><button data-action="info" title="생성 정보">'+icon('info')+'</button><a href="'+url+'" download="'+esc(j.file.split('\\').pop())+'" title="다운로드">'+icon('download')+'</a></div></div>'+musicResult(j)+msg
 }
@@ -337,6 +359,15 @@ function gallery(){
  const term=val('search').toLowerCase(),filter=val('filter');
  $('gallery').innerHTML=done().filter(j=>(!filter||typeOf(j.spec.kind)===filter)&&[j.spec.prompt,title(j),state.kinds[j.spec.kind]].join(' ').toLowerCase().includes(term)).map(j=>
  '<button class="tile" data-select="'+j.id+'">'+thumb(j)+'<b>'+esc(title(j))+'</b><small>'+state.kinds[j.spec.kind]+' · '+size(j)+' · '+ext(j)+(audioModel(j)?' · '+audioModel(j):'')+'</small></button>').join('')||'일치하는 에셋이 없습니다.'
+}
+let releaseViewer;
+function mountViewer(){
+ releaseViewer?.();releaseViewer=null;
+ const viewer=$('preview').querySelector('[data-model]');
+ if(!viewer)return;
+ import('./model-view.js').then(module=>{
+  if(viewer.isConnected)releaseViewer=module.mount(viewer)
+ }).catch(()=>{if(viewer.isConnected)viewer.nextElementSibling.textContent='회전 미리보기에 WebGL이 필요합니다.'})
 }
 function draw(){
  if(!state)return;
@@ -347,13 +378,14 @@ function draw(){
  const j=find(selected),r=state.jobs.find(x=>x.status==='running')||find(focusJob),hash=[selected,r?.stage,r?.status,j?.comparison&&done().filter(x=>x.comparison===j.comparison).length].join('|');
  if(hash!==lastView){
   const el=$('preview').querySelector('audio');
-  const keep=el&&el.getAttribute('src')==='/file/'+selected;
+  const keep=(el&&el.getAttribute('src')==='/file/'+selected)||
+    (selected&&$('preview').querySelector('[data-model]')?.dataset.model===selected);
   const template=document.createElement('template');template.innerHTML=preview(j);
   if(keep){
    template.content.querySelector('.stage').remove();
    while($('preview').children.length>1)$('preview').lastElementChild.remove();
    $('preview').append(template.content)
-  }else $('preview').replaceChildren(template.content);
+  }else{$('preview').replaceChildren(template.content);mountViewer()}
   lastView=hash
  }
  const list=state.jobs.map(j=>j.id+j.stage).join('')+selected+mode+JSON.stringify(state.presets);
@@ -389,11 +421,11 @@ async function refresh(){
  try{
   const initial=!state;state=await api('state');
   if(initial){
-   $('style').innerHTML=opts(state.styles.map(s=>[s,s]));
    const music=location.hash==='#music';
-   const audition=music?comparisonPair()[1]:null;
-   selected=audition?.id||done().find(j=>music?typeOf(j.spec.kind)==='music':j.spec.kind==='background')?.id||(!music?done()[0]?.id:undefined);
-   setup(audition?.spec.kind||(music?'music':'background'),audition?jobSettings(audition):undefined);navigate('studio');
+   const asset=find(new URLSearchParams(location.search).get('asset'));
+   const audition=music?comparisonPair()[1]:asset?.status==='done'?asset:null;
+   selected=audition?.id||done().find(j=>typeOf(j.spec.kind)===(music?'music':'image'))?.id;
+   setup(audition?.spec.kind||(music?'music':'image'),audition?jobSettings(audition):undefined);navigate('studio');
   }
   const job=find(focusJob);
   if(job?.status==='done'){
@@ -412,7 +444,7 @@ async function submit(d){
 
 function settings(){
  const h=state.health;
- dialog('환경 설정','<div class="line"><b>ComfyUI · SDXL 1.0</b><small>'+(h.comfy?'연결됨':'준비 중 / 확인 필요')+'</small></div>'+
+ dialog('환경 설정','<div class="line"><b>ComfyUI · SDXL / Animagine</b><small>'+(h.comfy?'연결됨':'준비 중 / 확인 필요')+'</small></div>'+
  '<div class="line"><b>Ollama · Gemma 4 E4B</b><small>'+(h.gemma?'연결됨':'연결 안 됨')+'</small></div>'+
  '<div id="resourceDetails"></div><a class="secondary" href="http://127.0.0.1:8188/" target="_blank" rel="noopener">ComfyUI 열기</a>'+
  '<h3>자동 저장 폴더</h3><div class="line"><input id="root" aria-label="저장 폴더" value="'+esc(state.root)+'"><button data-action="pick" title="찾아보기">'+icon('folder')+'</button></div>'+
@@ -457,6 +489,7 @@ document.addEventListener('click',async e=>{
  const d=b.dataset,j=find(selected),close=()=>$('modal').close();
  try{
   if(d.tab)navigate(d.tab);
+  if(d.output){set('kind',d.output);changed()}
   if(d.song){song=d.song==='yes';changed()}
   if(d.refMode){
    if(d.refMode==='cover'&&reference.seconds<10)throw Error('원곡 편곡은 10초 이상인 음원에서 가능합니다.');
@@ -504,11 +537,15 @@ document.addEventListener('click',async e=>{
    case 'zoom':dialog(title(j),'<img class="check" src="/file/'+j.id+'" alt="'+esc(title(j))+'">',true);break;
    case 'info':{
     const data=await api('jobs/'+j.id);
-    const applied=data.details.workflow?.['2'].inputs.text||data.details.prompt||JSON.stringify(data.details.plan);
+    const applied=data.details.workflow?.['2'].inputs.text||data.details.prompt||
+      (typeOf(j.spec.kind)==='sfx'?JSON.stringify(data.details.plan):'');
     const arranged=data.details.music_plan?.arrangement==='gemma';
     const helper=arranged?'Gemma 4 편곡 · ':(data.details.translated??j.spec.ai)?'Gemma 4 · ':'';
     const caption=applied&&applied!==j.spec.prompt?(arranged?'<h3>ACE-Step에 전달한 설명</h3>':'')+'<p>'+esc(applied)+'</p>':'';
-    dialog('생성 정보','<h3>'+esc(state.kinds[j.spec.kind])+' · '+j.created+'</h3><p>'+esc(j.spec.prompt)+'</p><small>시드 '+j.spec.seed+' · '+helper+(j.meta.width?'SDXL 1.0':audioModel(j))+'</small>'+caption+musicDetails(data)+'<small>'+esc(j.file)+'</small><button class="secondary" data-action="reveal">저장 폴더 열기</button>'+(j.meta.music_plan&&j.meta.music_plan.reference?.mode!=='cover'?'<button class="secondary" data-action="alternate">같은 시드로 다른 편곡 생성</button>':''));break}
+    const p=data.details.image_plan;
+    const details=p?'<small>생성 크기 '+p.native.join(' × ')+' · '+(p.full?'전신 · ':'')+p.attempts+'회 생성 · 최종 시드 '+data.details.render_seed+'</small>':
+      j.spec.kind==='model'?'<small>재질과 입체 형상을 포함한 정적 GLB · '+size(j)+'</small>':'';
+    dialog('생성 정보','<h3>'+esc(state.kinds[j.spec.kind])+' · '+j.created+'</h3><p>'+esc(j.spec.prompt)+'</p><small>시드 '+j.spec.seed+' · '+helper+(typeOf(j.spec.kind)==='image'?visualModel(j):audioModel(j))+'</small>'+details+caption+musicDetails(data)+'<small>'+esc(j.file)+'</small><button class="secondary" data-action="reveal">저장 폴더 열기</button>'+(j.meta.music_plan&&j.meta.music_plan.reference?.mode!=='cover'?'<button class="secondary" data-action="alternate">같은 시드로 다른 편곡 생성</button>':''));break}
    case 'alternate':{
     const result=await api('music-variant',{id:j.id});
     focusJob=result.ids[0];if($('modal').open)close();

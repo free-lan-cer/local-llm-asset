@@ -316,10 +316,10 @@ class Handler(BaseHTTPRequestHandler):
         if route=='/api/state':
             with lock:
                 rows = [{k:v for k,v in j.items() if k!='details'} |
-                        {'meta':{k:v for k,v in j.get('details',{}).items() if k in ('width','height','seconds','model','audio_issue','music_plan','quality')}}
+                        {'meta':{k:v for k,v in j.get('details',{}).items() if k in ('width','height','seconds','model','audio_issue','music_plan','quality','triangles','warning')}}
                         for j in reversed(jobs.values())]
                 return self.send(dict(**config,jobs=rows,health=health,styles=list(STYLES),references=references,
-                                      kinds={**{k:v[0] for k,v in TYPES.items()},**AUDIO},negative=NEG))
+                                      kinds={**TYPES,'model':'3D 모델',**AUDIO},negative=NEG))
         if route.startswith('/api/jobs/'):
             row = jobs.get(route.split('/')[-1])
             return self.send(row or {},200 if row else 404)
@@ -329,7 +329,7 @@ class Handler(BaseHTTPRequestHandler):
         if route=='/avatar':
             route='/avatar.html'
         if route in ('/','/app.js','/style.css','/logo.svg','/avatar.html','/avatar.css',
-                     '/avatar.js','/three-vrm.js','/third-party.txt'):
+                     '/avatar.js','/model-view.js','/three-vrm.js','/third-party.txt'):
             path = engine.ROOT/'web'/(route[1:] or 'index.html')
         elif re.fullmatch(r'/(file|thumb)/[a-f0-9]{16}',route):
             j = jobs.get(route.split('/')[-1])
@@ -340,7 +340,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send({},404)
         if not path.is_file():
             return self.send({},404)
-        mime = {'.js':'text/javascript','.ogg':'audio/ogg','.wav':'audio/wav','.webp':'image/webp',
+        mime = {'.js':'text/javascript','.glb':'model/gltf-binary','.ogg':'audio/ogg','.wav':'audio/wav','.webp':'image/webp',
                 '.svg':'image/svg+xml','.html':'text/html; charset=utf-8'}.get(path.suffix) or mimetypes.guess_type(path)[0]
         self.send(path.read_bytes(),mime=mime)
 

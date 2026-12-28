@@ -48,7 +48,10 @@ select{appearance:none;cursor:pointer;padding-right:28px;background:linear-gradi
 option{background:var(--panel)}
 textarea{height:auto;line-height:1.75;padding:11px 13px;resize:vertical}
 input:focus,textarea:focus,select:focus{border-color:var(--purple);outline:0}
-#custom{margin:0}
+#imageHint{display:block;line-height:1.65;word-break:keep-all;margin-top:9px;font-size:12px}
+#imageHeader{background:transparent;gap:8px;padding:0}
+#imageHeader button{border:1px solid #3b3945;font-size:13px}
+#imageHeader button.active{border-color:#8766cd}
 #prompt{min-height:116px}
 .under{margin-top:11px;gap:9px;font-size:12px}
 .toggle{gap:8px;font-size:12.5px;color:#c5c5ce;font-weight:450;min-height:20px;position:relative}
@@ -76,6 +79,13 @@ details .row,#imageFields>label{margin-top:15px}
 #preview{overflow:hidden}
 .stage{position:relative;aspect-ratio:5/3;display:flex;align-items:center;justify-content:center;overflow:hidden;background:#111216}
 .stage>img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.stage.tallStage,.stage.modelStage{aspect-ratio:auto;height:clamp(410px,59vh,790px)}
+.modelStage{background:radial-gradient(ellipse at 48% 40%,#404155 0%,#242536 55%,#161720)}
+.viewer,.viewer canvas,.viewer img{width:100%;height:100%;object-fit:contain;display:block}
+.viewer canvas{cursor:grab;touch-action:none}
+.viewer canvas:active{cursor:grabbing}
+.orbitTip{position:absolute;bottom:12px;pointer-events:none;padding:4px 12px;color:#e4e3fa;background:#11121ba6;border-radius:9px}
+.visualWarning{padding:0 18px 16px;display:block}
 .check{background:conic-gradient(#34343c 25%,#2b2c33 0 50%,#34343c 0 75%,#2b2c33 0) 0/24px 24px}
 .stage .chip,.zoom{position:absolute;top:17px;background:#10121ba6;backdrop-filter:blur(12px);color:#fff;border:1px solid #ffffff24}
 .stage .chip{left:17px;display:flex;align-items:center;gap:7px;border-radius:8px;font-size:12px;padding:6px 11px}
@@ -94,6 +104,7 @@ details .row,#imageFields>label{margin-top:15px}
 .thumb{width:100%;aspect-ratio:1.25;display:grid;place-items:center;border-radius:11px;overflow:hidden;position:relative;border:1px solid #ffffff14;background-color:#24252e}
 .thumb.selected{outline:2px solid #ac8cff;outline-offset:2px}
 .thumb img{position:absolute;width:100%;height:100%;object-fit:cover}
+.thumb.vertical img{object-fit:contain}
 .thumb:hover{filter:brightness(1.15)}
 .audio{background:radial-gradient(ellipse at 55% 20%,#48346f,#201d31 90%);color:#bf9fff}
 .audioBox{width:82%;text-align:center}

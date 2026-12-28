@@ -38,6 +38,7 @@ if ($LASTEXITCODE) {throw 'CUDA PyTorch setup failed'}
 & $uv pip install --python $python -r requirements.lock
 if ($LASTEXITCODE) {throw 'Dependency setup failed'}
 Get-VerifiedAsset 'https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/resolve/main/sd_xl_base_1.0.safetensors' $checkpoint '31e35c80fc4829d14f90153f4c74cd59c90b779f6afe05a74cd6120b893f7e5b'
+Get-VerifiedAsset 'https://huggingface.co/cagliostrolab/animagine-xl-4.0/resolve/2b7c1b397761bf5bd3cc42e5b39ec99314a75a96/animagine-xl-4.0-opt.safetensors' "$comfy\models\checkpoints\animagine-xl-4.0-opt.safetensors" '6327eca98bfb6538dd7a4edce22484a1bbc57a8cff6b11d075d40da1afb847ac'
 Get-VerifiedAsset 'https://huggingface.co/Comfy-Org/stable-audio-3/resolve/main/checkpoints/stable_audio_3_small_music.safetensors' "$comfy\models\checkpoints\stable_audio_3_small_music.safetensors" 'da85866b11b01d0694d990785f6abbd79c8064df1b0e6f8aea52935e0ef84b64'
 Get-VerifiedAsset 'https://huggingface.co/Comfy-Org/stable-audio-3/resolve/main/checkpoints/stable_audio_3_medium.safetensors' "$comfy\models\checkpoints\stable_audio_3_medium.safetensors" '48d9c65e290e7bcd5194e0633bfc2424a59ee9683f5c2d58762d997b7d8ce0b5'
 Get-VerifiedAsset 'https://huggingface.co/Comfy-Org/stable-audio-3/resolve/main/checkpoints/stable_audio_3_small_sfx.safetensors' "$comfy\models\checkpoints\stable_audio_3_small_sfx.safetensors" 'ed9cf1b6172f1a8c2921a9560c21109ff3239524563ced9dce6dcdef41e2f515'

@@ -15,6 +15,7 @@ MODEL = 'gemma4:e4b'
 # Upper bound of the installed EmptyAceStep1.5LatentAudio node.
 ACE_MAX_SECONDS = 1000
 CHECKPOINT = 'sd_xl_base_1.0.safetensors'
+ANIME_CHECKPOINT = 'animagine-xl-4.0-opt.safetensors'
 class NoRedirect(request.HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None
@@ -61,39 +62,44 @@ def start_comfy():
                                 stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
 
 
-def gemma(prompt, instruction, schema, seed, *, context=3072, output_tokens=640):
+def gemma(prompt, instruction, schema, seed, *, context=3072, output_tokens=640, image=None):
     if not any(m['name']==MODEL for m in available(OLLAMA+'/api/tags').get('models', [])):
         raise RuntimeError('Ollama에서 gemma4:e4b를 찾을 수 없습니다. Ollama를 실행하거나 Gemma 옵션을 꺼 주세요.')
     if available(COMFY+'/system_stats'):
         call(COMFY+'/free', {'unload_models':True, 'free_memory':True},raw=True)
         time.sleep(1)
+    user = {'role':'user','content':prompt}
+    if image is not None:
+        import base64
+        preview = image.copy()
+        preview.thumbnail((600, 768))
+        buf = io.BytesIO()
+        preview.save(buf, format='PNG')
+        user['images'] = [base64.b64encode(buf.getvalue()).decode('ascii')]
     result = call(OLLAMA+'/api/chat', {
         'model': MODEL, 'stream': False, 'think': False, 'keep_alive': 0,
-        'options': {'num_ctx': context, 'temperature': 0.55, 'seed': seed, 'num_predict': output_tokens},
-        'format': schema, 'messages': [{'role':'system', 'content':instruction},
-                                      {'role':'user','content':prompt}]
+        'options': {'num_ctx': context, 'temperature': 0 if image is not None else .55,
+                    'seed': seed, 'num_predict': output_tokens},
+        'format': schema, 'messages': ([{'role':'system', 'content':instruction}] if instruction else [])+[user]
     }, timeout=240)
     return json.loads(result['message']['content'])
 
 
-def describe(d):
-    return gemma(d['prompt'], 'Write a concise English prompt for Stable Diffusion XL game art. '
-                 'Translate the description faithfully. Focus on visual subjects, composition, palette, lighting. '
-                 'Under 48 words. No text, typography or signatures. Output JSON.',
-                 {'type':'object','properties':{'prompt':{'type':'string'}},'required':['prompt']},
-                 d['seed'])['prompt'].strip()
-
-
-def workflow(prompt, negative, w, h, seed, steps):
+def workflow(prompt, negative, w, h, seed, steps, *, checkpoint=CHECKPOINT):
     def node(name, **inputs):
         return {'class_type':name, 'inputs':inputs}
+    def encode(text):
+        return node('CLIPTextEncodeSDXL', clip=['1',1], text_g=text, text_l=text,
+                    width=w,height=h,crop_w=0,crop_h=0,target_width=w,target_height=h)
+    anime = checkpoint == ANIME_CHECKPOINT
     return {
-        '1':node('CheckpointLoaderSimple',ckpt_name=CHECKPOINT),
-        '2':node('CLIPTextEncode',clip=['1',1],text=prompt),
-        '3':node('CLIPTextEncode',clip=['1',1],text=negative),
+        '1':node('CheckpointLoaderSimple',ckpt_name=checkpoint),
+        '2':encode(prompt),
+        '3':encode(negative),
         '4':node('EmptyLatentImage',width=w,height=h,batch_size=1),
         '5':node('KSampler',model=['1',0],positive=['2',0],negative=['3',0],latent_image=['4',0],
-                 seed=seed,steps=steps,cfg=6.5,sampler_name='dpmpp_2m',scheduler='karras',denoise=1.0),
+                 seed=seed,steps=steps,cfg=5.0 if anime else 6.0,
+                 sampler_name='euler_ancestral' if anime else 'dpmpp_2m',scheduler='normal' if anime else 'karras',denoise=1.0),
         '6':node('VAEDecode',samples=['5',0],vae=['1',2]),
         '7':node('PreviewImage',images=['6',0])
     }

@@ -54,7 +54,7 @@ VISEME = {'aa':(.029,.026),'ih':(.034,.011),'ou':(.015,.018),'ee':(.038,.014),
 EXPRESSIONS = ['blink','blinkLeft','blinkRight',*VISEME]
 
 
-def geometry(cat):
+def geometry(cat, customize=None):
     # Each part is a stack of elliptical sections: center x/y/z and x/z radii.
     groups=defaultdict(list)
 
@@ -174,6 +174,8 @@ def geometry(cat):
     h('hair',(-.035,1.364,-.008),(.023,.069,.018),.89)
     star(head,-.184,1.172,.226,.037)
     star(head,-.142,1.196,.235,.018,'silver')
+    if customize is not None:
+        customize(loft, ball, band, star)
     return groups
 
 def shape(points, face, key):

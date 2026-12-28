@@ -23,7 +23,7 @@ def verify():
     print('Resource monitor OK')
     print(h)
     assert h['comfy'] and h['gemma']
-    for url in ['/', '/app.js', '/style.css', '/logo.svg', '/avatar', '/avatar.js', '/avatar.css', '/three-vrm.js']:
+    for url in ['/', '/app.js', '/style.css', '/logo.svg', '/avatar', '/avatar.js', '/avatar.css', '/three-vrm.js', '/model-view.js']:
         assert call(base+url,raw=True)
     for ears in ('human','cat'):
         model = call(base+'/avatar-'+ears+'.vrm',raw=True)
@@ -49,7 +49,13 @@ def verify():
         full = call(base+'/api/jobs/'+row['id'])
         data = call(base+'/file/'+row['id'],raw=True)
         assert len(data)==row['size'] and Path(row['file']).read_bytes()==data
-        if 'workflow' in full['details']:
+        if spec['kind']=='model':
+            tag,version,length,n,chunk = struct.unpack_from('<4sIII4s',data)
+            assert (tag,version,length,chunk)==(b'glTF',2,len(data),b'JSON')
+            doc = json.loads(data[20:20+n])
+            assert doc['meshes'] and doc['materials'] and row['meta']['triangles']>0
+            Image.open(io.BytesIO(call(base+'/thumb/'+row['id'],raw=True))).verify()
+        elif 'workflow' in full['details']:
             im = Image.open(io.BytesIO(data))
             assert im.size==(row['meta']['width'],row['meta']['height'])
             assert np.asarray(im.convert('L')).std()>3
