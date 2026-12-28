@@ -52,6 +52,17 @@ input:focus,textarea:focus,select:focus{border-color:var(--purple);outline:0}
 #imageHeader{background:transparent;gap:8px;padding:0}
 #imageHeader button{border:1px solid #3b3945;font-size:13px}
 #imageHeader button.active{border-color:#8766cd}
+#imageReference{border:1px dashed #494654;padding:11px 13px;border-radius:11px;background:#17171e}
+#imageReference .line{justify-content:space-between;gap:8px}
+#imageReference button{color:#cdc2ef}
+#imageReference .toggle{margin-top:12px}
+#imageSelected{display:grid;grid-template-columns:68px 1fr;gap:13px;align-items:center;margin-top:12px;font-size:13px}
+#imageThumb{width:68px;height:80px;object-fit:contain;background:#101116;border-radius:7px}
+#imageStrengthLabel{display:block;font-size:12px;margin-top:7px}
+#imagePercent{float:right;color:#c2abf7}
+#imageStrength{display:block;width:100%;height:18px;padding:0;accent-color:#af8af8;margin:4px 0 0}
+#imageUse:disabled{opacity:.45;cursor:default}
+#modelRefHint,#modelOptions{line-height:1.65;font-size:12px}
 #prompt{min-height:116px}
 .under{margin-top:11px;gap:9px;font-size:12px}
 .toggle{gap:8px;font-size:12.5px;color:#c5c5ce;font-weight:450;min-height:20px;position:relative}
@@ -78,7 +89,7 @@ details .row,#imageFields>label{margin-top:15px}
 .square{height:49px;width:49px}
 #preview{overflow:hidden}
 .stage{position:relative;aspect-ratio:5/3;display:flex;align-items:center;justify-content:center;overflow:hidden;background:#111216}
-.stage>img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.stage>img{position:absolute;inset:0;width:100%;height:100%;object-fit:scale-down}
 .stage.tallStage,.stage.modelStage{aspect-ratio:auto;height:clamp(410px,59vh,790px)}
 .modelStage{background:radial-gradient(ellipse at 48% 40%,#404155 0%,#242536 55%,#161720)}
 .viewer,.viewer canvas,.viewer img{width:100%;height:100%;object-fit:contain;display:block}
@@ -91,6 +102,7 @@ details .row,#imageFields>label{margin-top:15px}
 .stage .chip{left:17px;display:flex;align-items:center;gap:7px;border-radius:8px;font-size:12px;padding:6px 11px}
 .chip svg{width:15px;height:15px}
 .zoom{right:17px;border-radius:9px;width:35px;height:35px}
+.zoom.saveView{width:auto;font-size:12px;padding:0 11px}
 .infobar{padding:17px 20px;gap:12px}
 .info{min-width:0}
 .info h2,.tile b,.clip{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -103,8 +115,7 @@ details .row,#imageFields>label{margin-top:15px}
 #recent{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:13px}
 .thumb{width:100%;aspect-ratio:1.25;display:grid;place-items:center;border-radius:11px;overflow:hidden;position:relative;border:1px solid #ffffff14;background-color:#24252e}
 .thumb.selected{outline:2px solid #ac8cff;outline-offset:2px}
-.thumb img{position:absolute;width:100%;height:100%;object-fit:cover}
-.thumb.vertical img{object-fit:contain}
+.thumb img{position:absolute;width:100%;height:100%;object-fit:contain}
 .thumb:hover{filter:brightness(1.15)}
 .audio{background:radial-gradient(ellipse at 55% 20%,#48346f,#201d31 90%);color:#bf9fff}
 .audioBox{width:82%;text-align:center}

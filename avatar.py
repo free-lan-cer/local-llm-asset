@@ -54,16 +54,17 @@ VISEME = {'aa':(.029,.026),'ih':(.034,.011),'ou':(.015,.018),'ee':(.038,.014),
 EXPRESSIONS = ['blink','blinkLeft','blinkRight',*VISEME]
 
 
-def geometry(cat, customize=None):
+def mesh_tools():
     # Each part is a stack of elliptical sections: center x/y/z and x/z radii.
     groups=defaultdict(list)
 
-    def loft(bone,mat,rows,axis=0,twist=0,face='',n=18):
+    def loft(bone,mat,rows,axis=0,twist=0,face='',n=18,pleats=0):
         xyz=np.asarray(rows,float)
         a=np.arange(n)*2*np.pi/n
         points=np.repeat(xyz[:,:3],n,axis=0)
-        points[:,0]+=np.outer(xyz[:,3],np.cos(a)).ravel()
-        points[:,2]+=np.outer(xyz[:,4],np.sin(a)).ravel()
+        radius=1+.045*np.cos(pleats*a) if pleats else 1
+        points[:,0]+=np.outer(xyz[:,3],radius*np.cos(a)).ravel()
+        points[:,2]+=np.outer(xyz[:,4],radius*np.sin(a)).ravel()
         if axis or twist:
             angle=axis+twist
             cs,sn=np.cos(angle),np.sin(angle)
@@ -91,6 +92,11 @@ def geometry(cat, customize=None):
         for tilt in [0,np.pi/2]:
             ball(bone,mat,(x,y,z),(r*.33,r,r*.24),tilt,n=12)
 
+    return groups,loft,ball,band,star
+
+
+def geometry(cat, customize=None):
+    groups,loft,ball,band,star = mesh_tools()
     # Tailored coat, cape and scarf.
     ball('spine','coat',(0,.635,0),(.142,.149,.097))
     ball('chest','coat',(0,.733,0),(.177,.09,.112))

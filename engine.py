@@ -62,10 +62,30 @@ def start_comfy():
                                 stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
 
 
-def gemma(prompt, instruction, schema, seed, *, context=3072, output_tokens=640, image=None):
+def release_for_vision():
+    """Don't wake a second model while ComfyUI is still releasing the image checkpoint."""
+    stats = available(COMFY+'/system_stats')
+    if not stats:
+        return
+    def idle(data):
+        devices = data.get('devices') or []
+        return devices and all(d.get('torch_vram_total',2**40) < 256*1024**2 and
+                               d.get('vram_free',0) >= d.get('vram_total',2**40)*.8 for d in devices)
+    if idle(stats):
+        return
+    call(COMFY+'/free', {'unload_models':True, 'free_memory':True},raw=True)
+    for _ in range(10):
+        time.sleep(.12)
+        if idle(available(COMFY+'/system_stats')):
+            break
+
+
+def gemma(prompt, instruction, schema, seed, *, context=3072, output_tokens=640, image=None, visual=False):
     if not any(m['name']==MODEL for m in available(OLLAMA+'/api/tags').get('models', [])):
         raise RuntimeError('Ollama에서 gemma4:e4b를 찾을 수 없습니다. Ollama를 실행하거나 Gemma 옵션을 꺼 주세요.')
-    if available(COMFY+'/system_stats'):
+    if visual or image is not None:
+        release_for_vision()
+    elif available(COMFY+'/system_stats'):
         call(COMFY+'/free', {'unload_models':True, 'free_memory':True},raw=True)
         time.sleep(1)
     user = {'role':'user','content':prompt}
@@ -74,7 +94,7 @@ def gemma(prompt, instruction, schema, seed, *, context=3072, output_tokens=640,
         preview = image.copy()
         preview.thumbnail((600, 768))
         buf = io.BytesIO()
-        preview.save(buf, format='PNG')
+        preview.save(buf, format='PNG', compress_level=2)
         user['images'] = [base64.b64encode(buf.getvalue()).decode('ascii')]
     result = call(OLLAMA+'/api/chat', {
         'model': MODEL, 'stream': False, 'think': False, 'keep_alive': 0,
@@ -85,14 +105,14 @@ def gemma(prompt, instruction, schema, seed, *, context=3072, output_tokens=640,
     return json.loads(result['message']['content'])
 
 
-def workflow(prompt, negative, w, h, seed, steps, *, checkpoint=CHECKPOINT):
+def workflow(prompt, negative, w, h, seed, steps, *, checkpoint=CHECKPOINT, source=None, denoise=1.0):
     def node(name, **inputs):
         return {'class_type':name, 'inputs':inputs}
     def encode(text):
         return node('CLIPTextEncodeSDXL', clip=['1',1], text_g=text, text_l=text,
                     width=w,height=h,crop_w=0,crop_h=0,target_width=w,target_height=h)
     anime = checkpoint == ANIME_CHECKPOINT
-    return {
+    graph = {
         '1':node('CheckpointLoaderSimple',ckpt_name=checkpoint),
         '2':encode(prompt),
         '3':encode(negative),
@@ -103,6 +123,11 @@ def workflow(prompt, negative, w, h, seed, steps, *, checkpoint=CHECKPOINT):
         '6':node('VAEDecode',samples=['5',0],vae=['1',2]),
         '7':node('PreviewImage',images=['6',0])
     }
+    if source:
+        graph['8'] = node('LoadImage', image=source)
+        graph['4'] = node('VAEEncode', pixels=['8',0], vae=['1',2])
+        graph['5']['inputs']['denoise'] = denoise
+    return graph
 
 
 def render(graph):
@@ -114,16 +139,17 @@ def render(graph):
     else:
         raise RuntimeError('ComfyUI 연결 실패. .runtime/comfy.log를 확인하세요.')
     pid = call(COMFY+'/prompt', {'prompt':graph},timeout=30)['prompt_id']
-    for _ in range(900):
+    deadline = time.monotonic()+900
+    while time.monotonic() < deadline:
         info = call(COMFY+'/history/'+pid,timeout=30).get(pid)
         if info:
             if '7' not in info['outputs']:
                 messages = info['status']['messages']
-                raise RuntimeError(next((m.get('exception_message') for t,m in messages
-                                         if t=='execution_error'), 'ComfyUI 작업 중단'))
+                raise RuntimeError(next((' '.join(filter(None,(m.get('exception_type'),m.get('exception_message'))))
+                                         for t,m in messages if t=='execution_error'), 'ComfyUI 작업 중단'))
             path = info['outputs']['7']['images'][0]
             data = call(COMFY+'/view?'+parse.urlencode(path),timeout=30,raw=True)
             return Image.open(io.BytesIO(data)).convert('RGB')
-        time.sleep(1)
+        time.sleep(.4)
     raise RuntimeError('ComfyUI 응답 대기 시간 초과')
 

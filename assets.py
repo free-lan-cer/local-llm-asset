@@ -43,6 +43,12 @@ class Spec(BaseModel):
     width: int | None = Field(default=None,ge=16,le=4096)
     height: int | None = Field(default=None,ge=16,le=4096)
     format: Literal['png','webp'] = 'png'
+    render_3d: bool = False
+    image_refine: bool = True
+    image_reference: str = Field(default='',pattern=r'^$|^[a-f0-9]{32}$')
+    image_strength: float | None = Field(default=None,ge=.15,le=.90)
+    auto_reference: bool = True
+    extend_only: bool = False
     duration: float = Field(default=2,ge=0.2,le=10)
     bars: Literal[4,8,16,32] = 8
     music_seconds: float | None = Field(default=None,ge=10,le=engine.ACE_MAX_SECONDS)
@@ -75,6 +81,15 @@ class Spec(BaseModel):
 
     @model_validator(mode='after')
     def check_music_duration(self):
+        if self.extend_only and (self.kind not in TYPES or not self.image_reference or self.render_3d
+                                 or self.alpha or not self.width or not self.height):
+            raise ValueError('배경만 확장하려면 그림에서 참고 이미지를 연결하고 출력 크기를 선택하세요. 배경 투명화는 꺼 주세요.')
+        if self.image_reference:
+            import image_reference
+            if self.kind not in TYPES and self.kind!='model':
+                raise ValueError('참고 이미지는 그림과 3D 모델에 사용할 수 있습니다.')
+            if not image_reference.path(self.image_reference).is_file():
+                raise ValueError('참고 이미지를 찾을 수 없습니다. 다시 연결하거나 해제해 주세요.')
         if self.reference_id:
             from music_reference import info
             if self.kind not in MUSIC or not self.music_model.startswith('ace_step_15'):
@@ -115,27 +130,55 @@ def cutout(image, light):
         distance = np.abs(rgb-bg).max(2)
         border = np.zeros(distance.shape,bool)
         border[[0,-1],:] = border[:,[0,-1]] = True
-        mask = ndimage.binary_propagation(border & (distance<50), mask=distance<50)
-        alpha = ndimage.gaussian_filter(np.where(mask,0.,255.),0.75)
+        # Estimate the background noise floor on the border, then limit the soft
+        # matte to connected regions so light clothing inside a silhouette is kept.
+        spread = np.percentile(np.abs(edges-bg).max(axis=1),70)
+        low = float(np.clip(spread*1.4+4,6,24))
+        high = low+36
+        mask = ndimage.binary_propagation(border & (distance<high), mask=distance<high)
+        coverage = np.where(mask,np.clip((distance-low)/(high-low),0,1),1.).astype('float32')
+        coverage = ndimage.gaussian_filter(coverage,.52)
+        # Remove the background contribution from anti-aliased edge colors.
+        edge = (coverage>.025)&(coverage<.995)
+        rgb[edge] = bg+(rgb[edge]-bg)/coverage[edge,None]
+        alpha = np.clip(coverage*255+.5,0,255)
     return Image.fromarray(np.dstack([rgb.clip(0,255),alpha]).astype('uint8'))
 
 
-def picture(d, path, update):
+def picture(d, path, update, thumb=None):
     import image_plan
-    brief, warning = image_plan.interpret(d, update)
-    plan = image_plan.make_plan(d, brief, STYLES.get(d['style'],d['style']), warning)
-    img,graph = image_plan.render(d, plan, update)
+    import image_reference
+    guide = image_reference.load(d.get('image_reference'))
+    brief, warning = image_plan.interpret(d, update, guide)
+    plan = image_plan.make_plan(d, brief, STYLES.get(d['style'],d['style']), warning,
+                                guide_size=guide.size if guide else None)
+    plan['brief_reused'] = brief.get('_reused',False)
+    if d.get('extend_only'):
+        img,graph = guide,None
+        plan.update(native=guide.size,attempts=0,base=None,extend_only=True,prompt=plan['scenery'])
+        render_seed = d['seed']
+    else:
+        img,graph = image_plan.render(d, plan, update, guide)
+        render_seed = graph['5']['inputs']['seed']
     update('후처리 및 저장')
+    if plan['subject']=='character' and plan['medium']!='render' and any(plan['output']) and not d.get('extend_only'):
+        # Keep the pre-extension portrait at native detail for render and GLB jobs.
+        plan['original'] = image_reference.store(img)['id']
     if d['alpha']:
         img = cutout(img,plan['subject']=='effect')
-    img = image_plan.resize(img, d, plan)
+    img = image_plan.resize(img, d, plan, update)
     if d['format']=='webp':
-        img.save(path,quality=92,method=5)
+        img.save(path,quality=95,method=5,lossless=plan['medium']=='pixel')
     else:
-        img.save(path,optimize=True)
+        img.save(path,compress_level=5)
+    if thumb is not None:
+        preview = img.copy()
+        preview.thumbnail((480,420),Image.Resampling.LANCZOS)
+        preview.save(thumb,quality=92)
     return dict(width=img.width,height=img.height,workflow=graph,prompt=plan['prompt'],
                 translated=plan['translated'],image_plan=plan,model=plan['checkpoint'],
-                render_seed=graph['5']['inputs']['seed'],warning=plan['warning'])
+                render_seed=render_seed,warning=plan['warning'],
+                base_image=plan['reference'] if plan.get('base') else '')
 
 
 def new_job(spec, root, index=0):
@@ -159,6 +202,8 @@ def batch_jobs(spec, root):
     first = new_job(spec, root)
     for i in range(spec.count):
         job = new_job(spec, root, i) if i else first
+        if i and spec.kind in TYPES and not spec.image_reference:
+            job['visual_source'] = first['id']
         if spec.music_compare:
             # Save each job as independently reproducible with the same noise seed.
             job['spec'].update(seed=first['spec']['seed'], music_compare=False, music_planner=i==0)
@@ -169,6 +214,7 @@ def batch_jobs(spec, root):
 
 
 def create(job, update):
+    started = time.perf_counter()
     d = job['spec']
     k = d['kind']
     folder = Path(job['root'])/k
@@ -182,21 +228,19 @@ def create(job, update):
         import character_model
         details = character_model.create(d,tmp,STATE/(job['id']+'.webp'),update)
     elif k in TYPES:
-        details = picture(d,tmp,update)
+        details = picture(d,tmp,update,STATE/(job['id']+'.webp'))
     else:
         if k in MUSIC and d['music_model'] in ('ace_step_15','ace_step_15_xl_sft'):
             from ace_audio import sound
         else:
             from neural_audio import sound
         details = sound(d,tmp,update)
+    if k in TYPES or k=='model':
+        details['generation_seconds'] = round(time.perf_counter()-started,2)
     with dest.open('xb') as f:
         f.write(tmp.read_bytes())
     tmp.unlink()
     finished = dict(job,file=str(dest),size=dest.stat().st_size,details=details,status='done',stage='저장 완료')
-    if k in TYPES:
-        with Image.open(dest) as im:
-            im.thumbnail((400,300))
-            im.save(STATE/(job['id']+'.webp'), quality=85)
     meta = STATE/(job['id']+'.json')
     temp = meta.with_suffix('.tmp')
     temp.write_text(json.dumps(finished,ensure_ascii=False,indent=2),encoding='utf8')

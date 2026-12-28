@@ -2,6 +2,7 @@
 import json
 import struct
 import unittest
+from contextlib import nullcontext
 from unittest.mock import patch
 
 from PIL import Image
@@ -57,6 +58,55 @@ class ImagePlanning(unittest.TestCase):
         self.assertEqual(result.getpixel((48,0)),(255,0,0,255))
         self.assertEqual(result.getpixel((48,95)),(0,255,0,255))
         self.assertEqual(result.getpixel((0,0))[3],0)
+
+    def test_full_body_export_dimensions_do_not_change_noise_grid(self):
+        for size in [(1920,1080),(1080,1920),(1024,1024)]:
+            spec = request('floating knight with wings, full body',width=size[0],height=size[1])
+            plan = image_plan.make_plan(spec,dict(subject='character',aspect='wide'))
+            self.assertEqual(plan['native'],(896,1152))
+            self.assertEqual(plan['output'],size)
+            self.assertTrue(plan['front'])
+            with patch.object(engine,'render',return_value='native') as render:
+                image,graph = image_plan.render({**spec,'ai':False},plan,lambda _:None)
+            self.assertEqual(image,'native')
+            self.assertEqual(render.call_count,1)
+            self.assertEqual(graph['6']['class_type'],'VAEDecode')
+            self.assertNotIn('LatentUpscale',[n['class_type'] for n in graph.values()])
+
+    def test_expand_masks_only_background_and_restores_pixels(self):
+        src = Image.new('RGB',(96,128),'white')
+        src.paste('red',(40,48,56,80))
+        for size,axis in [((256,128),'x'),((96,256),'y')]:
+            spec = request('full body knight',width=size[0],height=size[1])
+            plan = image_plan.make_plan(spec,{})
+            with patch('image_reference.comfy_input',return_value=nullcontext('context.png')) as encode, \
+                 patch.object(engine,'render',return_value=Image.new('RGB',size,'green')) as render:
+                out = image_plan.resize(src,spec,plan)
+            self.assertEqual(plan['outpaint']['axis'],axis)
+            mask = encode.call_args.args[0].getchannel('A')
+            self.assertEqual(mask.getpixel((0,0)),0)
+            self.assertEqual(mask.getpixel((mask.width//2,mask.height//2)),255)
+            graph = render.call_args.args[0]
+            self.assertEqual(graph['9']['inputs']['mask'],['8',1])
+            self.assertEqual(graph['5']['inputs']['latent_image'],['9',0])
+            self.assertEqual(out.size,size)
+            self.assertEqual(out.getpixel((0,0)),(0,128,0))
+            x,y = size[0]//2,size[1]//2
+            self.assertEqual(out.crop((x-32,y-48,x+32,y+48)).tobytes(),src.crop((16,16,80,112)).tobytes())
+
+    def test_render_retries_drawing_with_guide(self):
+        spec = request('full body mage, cinematic anime illustration',render_3d=True)
+        guide = Image.new('RGB',(768,1344))
+        plan = image_plan.make_plan(spec,{},guide_size=guide.size)
+        self.assertNotIn('illustration',plan['prompt'])
+        self.assertIn('3D',plan['prompt'])
+        with patch('image_reference.comfy_input',side_effect=lambda *_: nullcontext('source.png')), \
+             patch.object(engine,'render',side_effect=['flat','volume']), \
+             patch.object(image_plan,'check_frame',side_effect=[['flat'],['volumetric']]):
+            image,graph = image_plan.render(spec,plan,lambda _:None,guide)
+        self.assertEqual(image,'volume')
+        self.assertEqual(graph['8']['inputs']['image'],'source.png')
+        self.assertGreater(plan['denoise'],.60)
 
     def test_cut_frame_retries_once_and_records_actual_seed(self):
         spec = request('full body mage with a staff')

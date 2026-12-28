@@ -60,7 +60,8 @@ const title=j=>j.title||j.spec.prompt;
 const size=j=>j.meta.triangles?j.meta.triangles.toLocaleString()+' 삼각형':j.meta.width?j.meta.width+' × '+j.meta.height:j.meta.seconds+'초';
 const ext=j=>j.file.split('.').pop().toUpperCase();
 const audioModel=j=>typeOf(j.spec.kind)==='image'?'':j.meta.model?(j.meta.model.includes('xl_sft')?'ACE-Step 1.5 XL SFT':j.meta.model.includes('acestep')?'ACE-Step 1.5 Turbo':j.meta.model.includes('_medium')?'Stable Audio 3 Medium':'Stable Audio 3 Small')+(j.meta.audio_issue?' · 신호 오류, 재생성 필요':''):'기존 합성';
-const visualModel=j=>j.spec.kind==='model'?'정적 GLB':j.meta.model?.includes('animagine')?'Animagine XL 4.0 Opt':'SDXL 1.0';
+const visualModel=j=>j.spec.kind==='model'?(j.spec.image_reference?'원화 → GLB':'캐릭터 GLB'):
+ j.meta.model?.includes('animagine')?'Animagine XL 4.0 Opt':j.meta.base_image||j.spec.render_3d&&j.spec.image_reference?'원화 → 3D 렌더':'SDXL 1.0';
 function toast(msg){
  clearTimeout(timer);$('toast').textContent=msg;show('toast',true);timer=setTimeout(()=>show('toast',false),4200)
 }
@@ -81,6 +82,7 @@ const plannerOverride=()=>musicSettings.reference_mode!=='cover'&&song===!!music
 const directBgm=()=>!song&&!isCover()&&plannerOverride()==null;
 function jobSettings(j){
  const s={...j.spec};
+ if(!s.image_reference&&s.image_strength===.58)delete s.image_strength;
  // Old dashboard jobs persisted the default as a user choice. A/B jobs really selected it.
  if(s.music_model==='ace_step_15_xl_sft'&&s.ai&&!j.meta.music_plan?.route&&!j.variant_of&&!j.comparison)
   delete s.music_planner;
@@ -89,6 +91,46 @@ function jobSettings(j){
 $('nextVariation').onclick=()=>{variation++;changed()};
 $('prevVariation').onclick=()=>{variation--;changed()};
 let reference=null,refMode='timbre',refStart=0,uploading=false,refVersion=0;
+let render3d=false, guideId='', guideVersion=0, guideBusy=false, guideStrength=null;
+function attachGuide(id,strength=null){
+ guideVersion++;
+ guideId=id||'';
+ $('extendOnly').checked=false;
+ guideStrength=guideId?strength:null;
+ if(guideId)$('imageThumb').src='/image-reference/'+guideId;
+ else $('imageThumb').removeAttribute('src');
+ show('imageSelected',!!guideId)
+}
+async function addGuide(file,job){
+ if(guideBusy||(!file&&!job))return;
+ if(file&&(!file.size||file.size>32*1024*1024))return toast('이미지는 32 MB까지 올릴 수 있습니다.');
+ const version=guideVersion;
+ guideBusy=true;$('imageUpload').disabled=true;$('imageUse').disabled=true;
+ try{
+  let item;
+  if(job)item=await api('image-reference/from-job',{id:job.id});
+  else{
+   const res=await fetch('/api/image-reference',{method:'POST',body:file,headers:{'Content-Type':'application/octet-stream'}});
+   item=await res.json();
+   if(!res.ok)throw Error(item.error||'이미지 연결 실패')
+  }
+  if(mode==='image'&&version===guideVersion){
+   attachGuide(item.id);changed();toast('참고 이미지 연결 · '+item.width+' × '+item.height)
+  }
+ }catch(e){toast(e.message)}
+ finally{guideBusy=false;$('imageUpload').disabled=false;guideButton()}
+}
+function guideButton(){
+ const j=find(selected);
+ $('imageUse').disabled=guideBusy||!j||j.status!=='done'||typeOf(j.spec.kind)!=='image'||j.spec.kind==='model'
+}
+$('imageUpload').onclick=()=>$('imageFile').click();
+$('imageFile').onchange=e=>{addGuide(e.target.files[0]);e.target.value=''};
+$('imageUse').onclick=()=>addGuide(null,find(selected));
+$('imageClear').onclick=()=>{attachGuide('');$('autoReference').checked=false;changed()};
+$('imageStrength').oninput=()=>{guideStrength=+val('imageStrength')/100};
+$('imageReference').ondragover=e=>e.preventDefault();
+$('imageReference').ondrop=e=>{e.preventDefault();addGuide(e.dataTransfer.files[0])};
 const isCover=()=>!!reference&&refMode==='cover';
 const refTime=t=>Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0');
 function drawReference(){
@@ -175,7 +217,7 @@ const planned=j=>j.meta.music_plan?.planner?'음악 기획':'직접 생성';
 const meterName=m=>m==='6'?'6/8':m+'/4';
 function count(n){
  qty=Math.max(1,Math.min(8,n));$('qty').textContent=qty;
- $('generateText').textContent=mode==='music'?'전체 곡 생성':mode==='image'?(val('kind')==='model'?'3D 모델 생성':'이미지 생성'):'에셋 생성'
+ $('generateText').textContent=mode==='music'?'전체 곡 생성':mode==='image'?(val('kind')==='model'?'3D 모델 생성':render3d?'3D 렌더 생성':'이미지 생성'):'에셋 생성'
 }
 function changed(){
  const music=mode==='music';
@@ -195,11 +237,26 @@ function changed(){
  const img=mode==='image',mesh=img&&val('kind')==='model';
  show('imageHeader',img);show('typeRow',mode==='sfx');show('musicHeader',music);show('assetSize',!music);
  show('imageHint',img);
+ show('imageReference',img);
+ const renderMode=render3d||/3\s*d|입체 렌더|피규어|\b(PBR|clay render|low poly)\b/i.test(val('prompt'));
+ show('autoReferenceLabel',img&&(mesh||renderMode)&&!guideId);
+ const canExtend=img&&!!guideId&&!mesh&&!render3d;
+ const extend=canExtend&&$('extendOnly').checked;
+ show('extendOnlyLabel',canExtend);
+ set('imageStrength',Math.round((guideStrength??(renderMode ? .40 : .58))*100));
+ show('imageStrengthLabel',!mesh&&!extend);
+ $('alpha').disabled=extend;
+ if(extend)$('alpha').checked=false;
+ show('modelRefHint',mesh);
+ $('imagePercent').textContent=val('imageStrength')+'%';
+ $('prompt').required=!(img&&guideId);
  show('modelOptions',mesh);
- $('imageHint').textContent=mesh?'의상·머리·장비·색을 적어 주세요. 사람형 부품을 조합한 회전 가능한 모델로 저장합니다. 리깅은 포함되지 않습니다.':
-  '인물은 기본 정면 전신입니다. 측면, 뒷모습, 상반신 등 원하는 구도와 화풍을 적어 주세요.';
+ $('imageHint').textContent=extend?'출력 크기를 선택하세요. 인물과 구도는 유지하고 부족한 방향으로 배경을 이어 그립니다.':
+  mesh?'원화의 체형·의상·색을 참고해 사람형 부품을 조합한 정적 GLB입니다. 세부 형상은 단순화됩니다.':
+  renderMode?'원화에 입체 재질과 조명을 적용한 이미지입니다. 회전하려면 모델 · GLB를 선택하세요.':
+  '인물은 기본 정면 전신입니다. 원하는 화풍과 비율, 크기까지 적어 보세요. 예) 9:16, 1080×1920';
  for(const b of document.querySelectorAll('[data-output]')){
-  const on=(b.dataset.output==='model')===mesh;
+  const on=b.dataset.output===(mesh?'model':render3d?'render':'image');
   b.classList.toggle('active',on);b.setAttribute('aria-pressed',on)
  }
  for(const k of ['resolution','imageFields','stepsLabel'])show(k,img&&!mesh);
@@ -226,7 +283,7 @@ function changed(){
  });
  count(qty);
  if(img){
-  $('prompt').placeholder=mesh?examples.model:'예) 은발 여성 기사의 전신, 청록색 갑옷과 흰 망토. 반실사 게임 일러스트, 차가운 아침빛.';
+  $('prompt').placeholder=extend?'이어 그릴 풍경을 적거나 비워 두세요.':guideId?'바꾸고 싶은 부분을 적거나 비워 두세요.':mesh?examples.model:'예) 은발 여성 기사의 전신, 청록색 갑옷과 흰 망토. 반실사 게임 일러스트, 차가운 아침빛.';
   $('helper').textContent=$('ai').checked?'로컬 Gemma로 구도·번역 확인':'원문 사용 · 영어 권장'
  }
  show('dimensions',img&&!mesh&&val('size')==='custom');
@@ -235,6 +292,9 @@ function changed(){
 function setup(kind,s={}){
  mode=typeOf(kind);
  const img=mode==='image',music=mode==='music';
+ render3d=img&&!!s.render_3d;
+ attachGuide(img?s.image_reference:'',s.image_strength);
+ $('extendOnly').checked=!!s.extend_only;
  document.querySelectorAll('[data-mode]').forEach(b=>b.classList.toggle('active',b.dataset.mode===mode));
  $('kind').innerHTML=opts(groups[mode].map(k=>[k,state.kinds[k]]));set('kind',img&&kind!=='model'?'image':kind);
  show('soundLabel',!img);show('length',mode==='sfx');
@@ -251,9 +311,11 @@ function setup(kind,s={}){
  set('musicSeconds',Math.round(s.music_seconds??120));set('format',s.format??'png');set('sound',s.sound??'wav');
  attachReference(music&&s.reference_id?(state.references[s.reference_id]||{id:s.reference_id,missing:true}):null,s);
  $('ai').checked=s.ai??!music;$('alpha').checked=s.alpha??['sprite','effect'].includes(kind);
+ $('imageRefine').checked=s.image_refine??true;
+ $('autoReference').checked=s.auto_reference??true;
  if(img){
-  const choices=['768x1344','832x1216','1024x1024','1344x768','512x512','256x256','128x128','1280x720','1920x1080'];
-  $('size').innerHTML=opts([['auto','자동 · 구도에 맞게'],...choices.map(v=>[v,v.replace('x',' × ')]),['custom','직접 입력']]);
+  const choices=['768x1344','832x1216','1080x1920','1440x2560','2160x3840','1024x1024','2048x2048','1344x768','1280x720','1920x1080','2560x1440','3840x2160','512x512','256x256','128x128'];
+  $('size').innerHTML=opts([['auto','자동 · 프롬프트 우선'],...choices.map(v=>[v,v.replace('x',' × ')]),['custom','직접 입력']]);
   const chosen=s.width+'x'+s.height;
   set('size',!s.width&&!s.height?'auto':choices.includes(chosen)?chosen:'custom');set('width',s.width||1024);set('height',s.height||1024)
  }
@@ -264,8 +326,17 @@ function setup(kind,s={}){
 function spec(){
  let d={kind:val('kind'),prompt:val('prompt').trim(),seed:val('seed')===''?null:+val('seed'),count:qty,ai:$('ai').checked};
  if(mode==='image'){
+  d.auto_reference=$('autoReference').checked;
+  if(guideId){
+   d.image_reference=guideId;
+   if(!d.prompt)d.prompt=d.ai?'참고 이미지의 대상, 색상, 구도를 유지해 주세요.':'Preserve the subject, colors and composition of the reference image';
+  }
   if(d.kind==='model')return {...d,ai:true};
-  Object.assign(d,{steps:+val('steps'),negative:val('negative'),alpha:$('alpha').checked,format:val('format')});
+  if(guideId&&!render3d&&$('extendOnly').checked){
+   d.extend_only=true
+  }
+  if(guideId&&guideStrength!=null)d.image_strength=guideStrength;
+  Object.assign(d,{render_3d:render3d,image_refine:$('imageRefine').checked,steps:+val('steps'),negative:val('negative'),alpha:$('alpha').checked,format:val('format')});
   if(val('size')!=='auto'){
    const dims=val('size')==='custom'?[val('width'),val('height')]:val('size').split('x');
    Object.assign(d,{width:+dims[0],height:+dims[1]})
@@ -348,7 +419,7 @@ function preview(j){
  const shape=mesh?'modelStage':img&&j.meta.height>j.meta.width?'tallStage':'';
  if(j.meta.warning)msg+='<small class="warning visualWarning">'+esc(j.meta.warning)+'</small>';
  return '<div class="stage '+shape+' '+(img?(j.spec.alpha?'check':''):'audio')+'">'+(mesh?
- '<div class="viewer" data-model="'+j.id+'"><img src="/thumb/'+j.id+'" alt="3D 모델 미리보기"></div><small class="orbitTip">드래그로 회전 · 휠로 확대</small>':img?
+ '<div class="viewer" data-model="'+j.id+'"><img src="/thumb/'+j.id+'" alt="3D 모델 미리보기"></div><small class="orbitTip">드래그로 회전 · 휠로 확대</small><button class="zoom saveView" data-action="saveView" hidden>현재 각도 PNG 저장</button>':img?
  '<img src="'+url+'" alt="'+esc(title(j))+'"><button class="zoom" title="크게 보기" data-action="zoom">'+icon('zoom')+'</button>':
  '<div class="audioBox">'+icon(m==='music'?'music':'wave')+'<h2 class="clip">'+esc(title(j))+'</h2><audio controls '+(m==='music'&&j.meta.music_plan?.loop!==false?'loop':'')+' src="'+url+'"></audio></div>')+
  '<span class="chip">'+icon(img?'image':m==='music'?'music':'wave')+(img?visualModel(j):state.kinds[j.spec.kind])+'</span></div>'+
@@ -371,6 +442,7 @@ function mountViewer(){
 }
 function draw(){
  if(!state)return;
+ guideButton();
  const h=state.health,n=state.jobs.filter(active).length;
  $('health').innerHTML='<i class="dot '+(h.comfy&&h.gemma?'ok':'')+'"></i>'+esc(h.gpu||'연결 확인 중');
  $('badge').textContent=n||'';
@@ -465,7 +537,9 @@ $('editor').onsubmit=async e=>{
  e.preventDefault();$('generate').disabled=$('sample').disabled=true;
  try{
   if(mode==='music'&&uploading)throw Error('참고 음원 준비가 끝난 뒤 생성해 주세요.');
+  if(mode==='image'&&guideBusy)throw Error('참고 이미지 준비가 끝난 뒤 생성해 주세요.');
   const data=spec();
+  if(data.extend_only&&!data.width)throw Error('배경을 확장할 출력 크기를 선택해 주세요.');
   if(e.submitter===$('sample'))data.music_seconds=isCover()?Math.min(30,musicLength()):30;
   await submit(data)
  }catch(err){toast(err.message)}finally{$('generate').disabled=$('sample').disabled=false}
@@ -489,7 +563,7 @@ document.addEventListener('click',async e=>{
  const d=b.dataset,j=find(selected),close=()=>$('modal').close();
  try{
   if(d.tab)navigate(d.tab);
-  if(d.output){set('kind',d.output);changed()}
+  if(d.output){render3d=d.output==='render';set('kind',d.output==='model'?'model':'image');changed()}
   if(d.song){song=d.song==='yes';changed()}
   if(d.refMode){
    if(d.refMode==='cover'&&reference.seconds<10)throw Error('원곡 편곡은 10초 이상인 음원에서 가능합니다.');
@@ -534,7 +608,18 @@ document.addEventListener('click',async e=>{
     if(song&&!val('lyrics'))set('lyrics','[Verse]\n바람이 불어와\n잠든 거리를 깨워\n[Chorus]\n우리 함께 달려가\n저 하늘 끝까지');
     if(mode==='music'&&!song)$('loop').checked=true;
     changed();break;
-   case 'zoom':dialog(title(j),'<img class="check" src="/file/'+j.id+'" alt="'+esc(title(j))+'">',true);break;
+   case 'zoom':dialog(title(j),'<img class="check" src="/file/'+j.id+'" alt="'+esc(title(j))+'"><a class="secondary" href="/file/'+j.id+'" target="_blank" rel="noopener">원본 열기 · '+size(j)+'</a>',true);break;
+   case 'saveView':{
+    const host=b.parentElement.querySelector('[data-model]');
+    b.disabled=true;
+    try{
+     const blob=await host.capture();
+     const res=await fetch('/api/model-view/'+host.dataset.model,{method:'POST',body:blob,headers:{'Content-Type':'image/png'}});
+     const result=await res.json();
+     if(!res.ok)throw Error(result.error||'PNG 저장 실패');
+     toast('GLB와 같은 폴더에 저장했습니다. '+result.name)
+    }finally{b.disabled=false}
+    break}
    case 'info':{
     const data=await api('jobs/'+j.id);
     const applied=data.details.workflow?.['2'].inputs.text||data.details.prompt||
@@ -543,13 +628,24 @@ document.addEventListener('click',async e=>{
     const helper=arranged?'Gemma 4 편곡 · ':(data.details.translated??j.spec.ai)?'Gemma 4 · ':'';
     const caption=applied&&applied!==j.spec.prompt?(arranged?'<h3>ACE-Step에 전달한 설명</h3>':'')+'<p>'+esc(applied)+'</p>':'';
     const p=data.details.image_plan;
-    const details=p?'<small>생성 크기 '+p.native.join(' × ')+' · '+(p.full?'전신 · ':'')+p.attempts+'회 생성 · 최종 시드 '+data.details.render_seed+'</small>':
-      j.spec.kind==='model'?'<small>재질과 입체 형상을 포함한 정적 GLB · '+size(j)+'</small>':'';
+    const elapsed=data.details.generation_seconds?' · 작업 '+data.details.generation_seconds+'초':'';
+    const ref=p?.reference||j.spec.image_reference;
+    const guideInfo=ref?'<div class="line"><a class="secondary" href="/image-reference/'+esc(ref)+'" target="_blank" rel="noopener">'+(data.artwork_source?'자동 연결 원화 보기':'기준 원화 보기')+'</a><button class="secondary" data-action="restoreGuide">이 원화 사용</button></div>':'';
+    const details=p?'<small>생성 '+p.native.join(' × ')+(p.refined?' → 세부 보정 '+p.refined.join(' × '):'')+
+      (p.outpaint?' → '+(p.outpaint.axis==='x'?'좌우':'상하')+' 배경 확장':'')+(p.sharpened?' → 선명도 보정':'')+' → 저장 '+size(j)+'</small>'+
+      '<small>'+(p.extend_only?'원화 고정':(p.full?'전신 · ':'')+p.attempts+'회 생성')+' · 최종 시드 '+data.details.render_seed+elapsed+
+      (p.brief_reused?' · 설명 재사용':'')+(p.denoise!=null?' · 원본 유지 '+Math.round(100*(1-p.denoise))+'%':'')+'</small>'+
+      (p.memory_limited?'<small class="warning">그래픽 메모리에 맞춰 보정 해상도를 낮췄습니다.</small>':'')+
+      guideInfo:j.spec.kind==='model'?'<small>재질과 입체 형상을 포함한 정적 GLB · '+size(j)+elapsed+'</small>'+guideInfo:'';
     dialog('생성 정보','<h3>'+esc(state.kinds[j.spec.kind])+' · '+j.created+'</h3><p>'+esc(j.spec.prompt)+'</p><small>시드 '+j.spec.seed+' · '+helper+(typeOf(j.spec.kind)==='image'?visualModel(j):audioModel(j))+'</small>'+details+caption+musicDetails(data)+'<small>'+esc(j.file)+'</small><button class="secondary" data-action="reveal">저장 폴더 열기</button>'+(j.meta.music_plan&&j.meta.music_plan.reference?.mode!=='cover'?'<button class="secondary" data-action="alternate">같은 시드로 다른 편곡 생성</button>':''));break}
    case 'alternate':{
     const result=await api('music-variant',{id:j.id});
     focusJob=result.ids[0];if($('modal').open)close();
     toast('같은 시드의 다른 편곡을 대기열에 추가했습니다.');await refresh();break}
+   case 'restoreGuide':{
+    const id=j.meta.base_image||j.spec.image_reference;
+    if(id){close();attachGuide(id);changed();toast('기준 원화를 연결했습니다.')}
+    break}
    case 'load':setup(j.spec.kind,jobSettings(j));toast('시드를 포함한 설정을 불러왔습니다.');break;
    case 'redo':{
     const next={...jobSettings(j),seed:null,count:1};

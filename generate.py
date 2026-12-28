@@ -10,6 +10,18 @@ from engine import call, local
 URL = 'http://127.0.0.1:8765/api/jobs'
 
 
+def upload_image(path):
+    path = Path(path)
+    length = path.stat().st_size
+    if not 0 < length <= 32*1024*1024:
+        raise ValueError('참고 이미지는 32 MB까지 올릴 수 있습니다.')
+    with path.open('rb') as stream:
+        req = Request('http://127.0.0.1:8765/api/image-reference', stream,
+                      {'Content-Type':'application/octet-stream', 'Content-Length':str(length)})
+        with local.open(req, timeout=60) as response:
+            return json.load(response)['id']
+
+
 def upload_reference(path):
     path = Path(path)
     length = path.stat().st_size

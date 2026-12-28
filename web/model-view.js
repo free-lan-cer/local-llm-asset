@@ -13,6 +13,24 @@ export function mount(host){
  scene.add(new T.HemisphereLight(0xfffcff,0xe1dcee,1.85),key,rim);
  const draw=()=>renderer.render(scene,camera);
  let disposed=false,root;
+ const saveButton=host.parentElement.querySelector('[data-action="saveView"]');
+ // Capture the actual mesh with the current orbit and zoom, without the UI backdrop.
+ host.capture=()=>{
+  if(!root||disposed)throw Error('모델이 준비되지 않았습니다.');
+  const ratio=renderer.getPixelRatio(),w=host.clientWidth,h=host.clientHeight;
+  if(!w||!h)throw Error('3D 미리보기를 열어 주세요.');
+  try{
+   const scale=2048/Math.max(w,h);
+   renderer.setPixelRatio(1);
+   renderer.setSize(Math.round(w*scale),Math.round(h*scale),false);
+   draw();
+   return new Promise((resolve,reject)=>renderer.domElement.toBlob(blob=>{
+    if(blob)resolve(blob);else reject(Error('PNG 변환에 실패했습니다.'))
+   },'image/png'))
+  }finally{
+   renderer.setSize(w,h,false);renderer.setPixelRatio(ratio);draw()
+  }
+ };
  function resize(){
   const w=host.clientWidth,h=host.clientHeight;
   if(!w||!h||!root)return;
@@ -43,10 +61,11 @@ export function mount(host){
   renderer.domElement.setAttribute('aria-label','3D 모델 · 드래그로 회전');
   host.replaceChildren(renderer.domElement);
   controls.addEventListener('change',draw);
-  observer.observe(host);resize()
+  observer.observe(host);resize();
+  if(saveButton)saveButton.hidden=false
  }).catch(()=>{if(!disposed)host.nextElementSibling.textContent='GLB를 표시하지 못했습니다. 파일을 내려받아 확인하세요.'});
  return ()=>{
-  disposed=true;observer.disconnect();controls.dispose();
+  disposed=true;delete host.capture;observer.disconnect();controls.dispose();
   if(root)release(root);
   renderer.dispose();renderer.forceContextLoss()
  }

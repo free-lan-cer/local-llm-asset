@@ -25,9 +25,25 @@
 <div class="row" id="typeRow" hidden><label id="kindLabel">효과음 유형<select id="kind"></select></label>
 <label id="soundLabel">저장 형식<select id="sound"><option value="wav">WAV</option><option value="ogg">OGG Vorbis</option></select></label></div>
 <div id="imageHeader" class="segments" role="group" aria-label="출력 방식">
-<button type="button" data-output="image" aria-pressed="true">그림 · 3D 렌더</button>
-<button type="button" data-output="model" aria-pressed="false">3D 모델 · GLB</button>
+<button type="button" data-output="image" aria-pressed="true">그림 · 자동</button>
+<button type="button" data-output="render" aria-pressed="false">3D 렌더</button>
+<button type="button" data-output="model" aria-pressed="false">모델 · GLB</button>
 </div>
+<section id="imageReference" aria-label="참고 이미지">
+<input type="file" id="imageFile" accept="image/jpeg,image/png,image/webp" hidden>
+<div class="line"><button type="button" id="imageUpload" class="small">＋ 참고 이미지</button>
+<button type="button" id="imageUse" class="small">현재 그림 사용</button></div>
+<label class="toggle" id="autoReferenceLabel" hidden><input type="checkbox" id="autoReference" checked><span></span>같은 프롬프트의 최근 원화 연결</label>
+<div id="imageSelected" hidden>
+<img id="imageThumb" alt="참고 이미지">
+<div><div class="line"><b>기준 원화</b><button type="button" class="small" id="imageClear">해제</button></div>
+<label id="imageStrengthLabel" for="imageStrength">원본 유지 <output id="imagePercent">58%</output>
+<input type="range" min="15" max="90" step="1" value="58" id="imageStrength"></label>
+<small id="modelRefHint" hidden>보이는 체형과 의상, 색을 참고합니다.</small>
+</div>
+</div>
+<label class="toggle" id="extendOnlyLabel" hidden><input type="checkbox" id="extendOnly"><span></span>원화 고정 · 배경만 확장</label>
+</section>
 <div id="musicHeader" class="segments" hidden>
 <button type="button" data-song="no" aria-pressed="true">배경음악</button>
 <button type="button" data-song="yes" aria-pressed="false">노래</button>
@@ -79,9 +95,11 @@
 <div class="row">
 <label>시드<input type="number" id="seed" min="0" max="2147483647" placeholder="무작위"></label>
 <label id="stepsLabel">샘플링 단계<input type="number" min="8" max="50" id="steps" value="28"></label></div>
-<small id="modelOptions" hidden>일반·SD 체형과 사람·엘프·고양이 귀를 지원합니다. 머리는 단발·장발·트윈테일·포니테일, 의상은 코트·갑옷·로브 중에서 고릅니다. 모자·왕관·뿔, 검·창·지팡이·초승달 지팡이도 프롬프트에 적어 보세요.</small>
+<small id="modelOptions" hidden>일반·SD·장신·건장한 체형, 얼굴형과 눈매, 헤어, 리본·보닛·모자, 드레스·앞치마·갑옷, 소매와 치마 길이, 날개와 손 장비를 조합합니다. 한 장에서 보이지 않는 부분은 기본 형태로 만듭니다.</small>
 <div id="imageFields"><div class="row"><label>저장 형식<select id="format"><option value="png">PNG</option><option value="webp">WebP</option></select></label>
 <label class="toggle"><input type="checkbox" id="alpha"><span></span>배경 투명화</label></div>
+<label class="toggle"><input type="checkbox" id="imageRefine" checked><span></span>확대할 때 선명도 보정</label>
+<small>원본 크기와 투명 이미지, 픽셀 아트에는 적용하지 않습니다. 전신은 체형을 유지하고 필요한 방향으로 배경을 확장합니다.</small>
 <label>제외할 요소<textarea id="negative" rows="2" maxlength="600"></textarea></label></div></details>
 <div class="actions"><button type="submit" id="sample" class="secondary" hidden>30초 시안</button><button id="generate" class="primary" type="submit"><i data-i="spark"></i><span id="generateText">에셋 생성</span></button><button type="button" class="square" data-action="save" title="현재 설정을 프리셋으로 저장"><i data-i="bookmark"></i></button></div>
 <small id="sampleNote" hidden>같은 프롬프트와 변주 번호는 곡의 기본 구성을 유지합니다. 다른 멜로디를 원하면 다음 변주를 선택하세요.</small>

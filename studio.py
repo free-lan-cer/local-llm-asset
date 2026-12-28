@@ -1,4 +1,5 @@
 import json
+import io
 import os
 import sys
 import queue
@@ -16,6 +17,7 @@ from urllib.parse import urlsplit, unquote
 
 
 import engine
+import image_reference
 import music_reference
 import resources
 import avatar
@@ -66,14 +68,59 @@ def monitor():
         time.sleep(5)
 
 
+def connect_artwork(job, previous):
+    """Resolve at execution time, so queued artwork can finish before its conversions."""
+    spec = job['spec']
+    if spec.get('image_reference') or spec['kind'] not in (*TYPES,'model'):
+        return
+    from image_plan import RENDER
+    render = spec['kind']!='model' and (spec.get('render_3d') or RENDER.search(spec['prompt']))
+    if not render and spec['kind']!='model':
+        return
+    key = ' '.join(spec['prompt'].split())
+    for source in previous:
+        if source['status']!='done' or source['root']!=job['root']:
+            continue
+        if not spec.get('auto_reference',True) and source['id']!=job.get('visual_source'):
+            continue
+        old = source['spec']
+        if old['kind'] not in TYPES or ' '.join(old['prompt'].split())!=key:
+            continue
+        details = source['details']
+        plan = details.get('image_plan',{})
+        # An intermediate is saved before legacy latent enlargement. Do not use
+        # those older enlarged exports as inputs to another conversion.
+        uid = details.get('base_image') or plan.get('original')
+        if plan.get('extend_only'):
+            uid = old.get('image_reference')
+        if plan.get('medium')=='render':
+            uid = uid or old.get('image_reference')
+        if uid:
+            if not image_reference.path(uid).is_file():
+                continue
+        elif plan.get('refined') or not Path(source['file']).is_file():
+            continue
+        else:
+            try:
+                with Path(source['file']).open('rb') as stream:
+                    uid = image_reference.upload(stream,os.fstat(stream.fileno()).st_size)['id']
+            except (OSError, ValueError):
+                continue
+        job.update(artwork_source=source.get('artwork_source',source['id']) if plan.get('medium')=='render' else source['id'])
+        spec.update(image_reference=uid,render_3d=bool(render))
+        return
+
+
 def work():
     while True:
         j = pending.get()
         with lock:
             if j['status']!='queued':
                 continue
+            previous = [row for row in reversed(jobs.values()) if row['status']=='done']
             j['status']='running'
         try:
+            connect_artwork(j,previous)
             create(j, lambda s:j.update(stage=s))
         except Exception as exc:
             traceback.print_exc()
@@ -95,6 +142,26 @@ def select_folder():
         return filedialog.askdirectory(parent=window,title='에셋을 저장할 폴더 선택',mustexist=True)
     finally:
         window.destroy()
+
+
+def save_model_view(uid, stream, length):
+    from PIL import Image
+    job = jobs.get(uid)
+    if not job or job['status']!='done' or job['spec']['kind']!='model':
+        raise ValueError('완성된 모델을 선택하세요.')
+    if not 0<length<=20*1024*1024:
+        raise ValueError('PNG 크기를 확인하세요.')
+    folder = Path(job['root'])/'model'
+    if folder.resolve().parent!=Path(job['root']).resolve() or not folder.is_dir():
+        raise ValueError('모델 저장 폴더를 확인하세요.')
+    with Image.open(io.BytesIO(stream.read(length)),formats=['PNG']) as frame:
+        if max(frame.size)>2048 or frame.is_animated:
+            raise ValueError('내보낼 수 있는 크기를 초과했습니다.')
+        image = frame.convert('RGBA')
+    target = folder/f'model_{uid}_view_{time.time_ns()}.png'
+    with target.open('xb') as output:
+        image.save(output,'PNG',compress_level=5)
+    return dict(name=target.name)
 
 
 def post(route,data):
@@ -142,6 +209,12 @@ def post(route,data):
         with lock:
             references[item['id']] = item
         return item
+    if route=='/api/image-reference/from-job':
+        job = jobs.get(data.get('id'))
+        if not job or job['status']!='done' or job['spec']['kind'] not in TYPES:
+            raise ValueError('보관함에서 완성된 그림을 선택해 주세요.')
+        with Path(job['file']).open('rb') as stream:
+            return image_reference.upload(stream, os.fstat(stream.fileno()).st_size)
     if route=='/api/music-plan':
         from music_arrangement import apply_score, cached_score
         from music_plan import make_plan
@@ -308,6 +381,11 @@ class Handler(BaseHTTPRequestHandler):
         route = urlsplit(self.path).path
         if re.fullmatch(r'/music-reference/[a-f0-9]{32}',route):
             return self.preview_reference(route.split('/')[-1])
+        if re.fullmatch(r'/image-reference/[a-f0-9]{32}',route):
+            path = image_reference.path(route.split('/')[-1])
+            if not path.is_file():
+                return self.send({},404)
+            return self.send(path.read_bytes(),mime='image/png')
         if route=='/api/resources':
             with lock:
                 running = sum(j['status']=='running' for j in jobs.values())
@@ -316,7 +394,7 @@ class Handler(BaseHTTPRequestHandler):
         if route=='/api/state':
             with lock:
                 rows = [{k:v for k,v in j.items() if k!='details'} |
-                        {'meta':{k:v for k,v in j.get('details',{}).items() if k in ('width','height','seconds','model','audio_issue','music_plan','quality','triangles','warning')}}
+                        {'meta':{k:v for k,v in j.get('details',{}).items() if k in ('width','height','seconds','model','audio_issue','music_plan','quality','triangles','warning','base_image')}}
                         for j in reversed(jobs.values())]
                 return self.send(dict(**config,jobs=rows,health=health,styles=list(STYLES),references=references,
                                       kinds={**TYPES,'model':'3D 모델',**AUDIO},negative=NEG))
@@ -350,6 +428,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get('Content-Length','0'))
             mime = self.headers.get_content_type()
+            if re.fullmatch(r'/api/model-view/[a-f0-9]{16}',self.path) and mime=='image/png':
+                self.connection.settimeout(60)
+                return self.send(save_model_view(self.path.split('/')[-1],self.rfile,length))
+            if self.path=='/api/image-reference' and mime=='application/octet-stream':
+                self.connection.settimeout(60)
+                return self.send(image_reference.upload(self.rfile, length))
             if self.path=='/api/music-reference' and mime=='application/octet-stream':
                 self.connection.settimeout(60)
                 item = music_reference.upload(self.rfile, length, unquote(self.headers.get('X-Asset-Name','')))
