@@ -97,6 +97,10 @@ def render_caption(text):
     excluded_midi = re.search(r'\b(?:no|without|avoid)\s+(?:retro\s+)?midi\b', text, re.I)
     if not (vintage and VINTAGE_MIDI.search(text) and expects_bright_attacks(text)) or excluded_midi:
         return text
+    if re.search(r'\bmodern\b|현대적|모던', text, re.I):
+        # A retro patch on one player does not imply a brightened master.
+        # Keep the genre first and leave the user's mix direction intact.
+        return text
     # Put the requested players and articulation first. Keep the rest of the
     # brief, including its exclusions, in order. Do not invent instruments.
     clauses = [part.strip() for part in text.split(',') if part.strip()]

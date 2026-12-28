@@ -314,6 +314,7 @@ function musicDetails(data){
  '<br>전체 가청 대역에서 각 대역이 차지하는 에너지 비중입니다.</small>'+
  (q.stereo_correlation!=null?'<small>좌우 상관계수 '+q.stereo_correlation+' · 음수일 때 모노 재생에서 소리가 약해질 수 있습니다.</small>':'')+
  (p.signal_retry?'<small>첫 생성에서 지속음과 좌우 상쇄가 함께 감지되어 다른 시드로 한 번 더 생성했습니다.</small>':'')+
+ (q.eq?.edge_cut_db>0?'<small>3.5~7.5 kHz가 강하게 이어지는 구간을 최대 '+q.eq.edge_cut_db+' dB 낮췄습니다.</small>':'')+
  (q.eq?.treble_cut_db>0?'<small>잡음처럼 이어지는 고역을 최대 '+q.eq.treble_cut_db+' dB 낮췄습니다.</small>':'')+
  (q.eq?.presence_db>0?'<small>보컬이 더 잘 들리도록 중앙 중역을 최대 '+q.eq.presence_db+' dB 높였습니다.</small>':'')+
  (q.pulse_bpms?.length?'<small>오디오에서 검출한 박동 후보 '+esc(q.pulse_bpms.join(' · '))+' BPM<br>반박과 두 배 박자가 함께 잡힐 수 있습니다.</small>':'')+

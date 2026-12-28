@@ -60,38 +60,56 @@ def lift_center(data, rate):
     return gain_db
 
 
-def tame_sustained_highs(data, rate):
-    """Apply a small linked treble cut only during sustained, noise-like highs."""
+def _dynamic_cut(data, rate, strength, limit, cutoff, kind):
+    """Smooth one gain envelope across both channels without splitting the waveform."""
+    if not strength.any():
+        return 0.0
+    depth = np.convolve(strength, np.hanning(9)/4, mode='same')
+    band = filtered(data, rate, butter(2, cutoff, kind, fs=rate, output='sos'))
+    gains = 10**(-limit*depth/20) - 1
+    centers = (np.arange(len(depth))+.5)*(rate//20)
+    for start in range(0, len(data), rate):
+        end = min(start+rate, len(data))
+        gain = np.interp(np.arange(start,end), centers, gains)
+        data[start:end] += gain[:,None]*band[start:end]
+    return round(limit*float(depth.max()), 2)
+
+
+def tame_sustained_highs(data, rate, *, control_edge=False):
+    """Distinguish high-frequency hiss from a sustained, piercing lead."""
     n = rate // 20
     count = len(data) // n
     if rate < 36000 or count < 20:
-        return 0.0
+        return 0.0, 0.0
     frames = data[:count*n].reshape(count, n, -1)
     window = np.hanning(n).astype('float32')
     bands = np.fft.rfftfreq(n, 1/rate)
     lo, hi = np.searchsorted(bands, [8000, 16000])
     noisy = np.zeros(count, dtype=np.float32)
+    prominent = np.zeros_like(noisy)
+    mid, edge, top = np.searchsorted(bands, [1000, 3500, 7500])
     for start in range(0, count, 128):
         part = frames[start:start+128]
         power = np.sum(abs(rfft(part*window[None,:,None], axis=1))**2, axis=2)
         high = power[:,lo:hi] + 1e-12
         flatness = np.exp(np.log(high).mean(axis=1))/high.mean(axis=1)
-        share = high.sum(axis=1)/np.maximum(power[:,1:].sum(axis=1), 1e-8)
+        total = np.maximum(power[:,1:].sum(axis=1), 1e-8)
+        share = high.sum(axis=1)/total
         noisy[start:start+len(part)] = (flatness > .4) & (share > .04) & (high.mean(axis=1) > .001)
+        if control_edge:
+            # Measure both absolute share and balance against the neighboring
+            # mids so a bright hit or a thin, quiet reverb tail won't trigger it.
+            upper = power[:,edge:top].sum(axis=1)
+            body = power[:,mid:edge].sum(axis=1)
+            prominent[start:start+len(part)] = ((upper > total*.075) & (upper > .35*body)
+                                                & (total > .00001*n*n))
     # An isolated hi-hat or consonant must not engage the filter. Smooth
     # changes across adjacent frames instead of processing clips separately.
     density = np.convolve(noisy, np.ones(11)/11, mode='same')
-    depth = np.convolve(np.clip((density-.5)*2, 0, 1), np.hanning(9)/4, mode='same')
-    if not depth.any():
-        return 0.0
-    treble = filtered(data, rate, butter(2, 8000, 'highpass', fs=rate, output='sos'))
-    gains = 10**(-1.5*depth/20) - 1
-    centers = np.arange(count)*n + n/2
-    for start in range(0, len(data), rate):
-        end = min(start+rate, len(data))
-        gain = np.interp(np.arange(start,end), centers, gains)
-        data[start:end] += gain[:,None]*treble[start:end]
-    return round(1.5*float(depth.max()), 2)
+    hiss = _dynamic_cut(data, rate, np.clip((density-.5)*2, 0, 1), 1.5, 8000, 'highpass')
+    occupancy = np.convolve(prominent, np.ones(15)/15, mode='same')
+    edge_cut = _dynamic_cut(data, rate, np.clip((occupancy-.5)*2, 0, 1), 2.0, (3500,7500), 'bandpass')
+    return hiss, edge_cut
 
 
 def master(data, rate, raw, *, tame_highs=True, vocals=False):
@@ -104,13 +122,14 @@ def master(data, rate, raw, *, tame_highs=True, vocals=False):
         data += (10**(bass_db/20)-1)*band(220,'lowpass')
     if raw['whistle']:
         data = filtered(data, rate, tf2sos(*iirnotch(15750,45,rate)))
-    reduction = tame_sustained_highs(data, rate) if tame_highs else 0.0
+    reduction, edge_cut = (tame_sustained_highs(data, rate, control_edge=raw['high_pct'] >= 4)
+                           if tame_highs else (0.0, 0.0))
     presence = lift_center(data, rate) if vocals else 0.0
     # The caller applies a single linked peak gain after filtering. A nonlinear
     # per-sample gain would introduce new harmonics in exposed lead instruments.
     if np.max(np.abs(data)) < 1e-6:
         raise ValueError('보정 후 신호가 너무 약합니다.')
-    return data, dict(bass_db=round(bass_db,1), presence_db=presence, treble_cut_db=reduction)
+    return data, dict(bass_db=round(bass_db,1), presence_db=presence, treble_cut_db=reduction, edge_cut_db=edge_cut)
 
 
 def section_change(bands):

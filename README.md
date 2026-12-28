@@ -200,6 +200,20 @@ WAV · MP3 · FLAC · OGG, 모노 또는 스테레오, 1~1,000초, 최대 256 MB
 
 리듬이 뚜렷한 배경음악은 길이, 박자, BPM으로 구간 수를 정합니다. 장르에 따라 당김음, 악센트, 악기가 서로 응답하는 방식을 바꾸고 같은 곡 안에서도 주제의 재등장 방식에 변화를 줍니다. 직접 적은 구간 구성이 우선입니다. 특정 시대의 음색이 필요하면 원하는 악기와 녹음 질감을 함께 적으세요.
 
+**피아노와 트럼펫이 주고받는 유로비트 예시**
+
+4/4 유로비트에서 두 악기와 `call-and-response` 또는 `counterpoint`를 지정하면, 두 악기가 주제를 주고받고 두 번째 후렴에서 연주를 달리하도록 편곡합니다. 긴 배경음악은 요청한 솔로를 마지막 후렴 앞에 한 번 배치합니다. 노래는 가사에 있는 간주 위치를 따릅니다. 솔로 위치를 따로 지정하려면 `[Solo - piano]`처럼 적으세요. **생성 정보**에서 모델에 보낸 구간 지시를 확인할 수 있습니다.
+
+아래 문구는 배경음악에 바로 쓸 수 있습니다. 같은 설정으로 노래도 만들려면 마지막 줄을 포함해 두 모드에 동일하게 입력하고, 노래 모드에서 가사를 추가하세요. 배경음악에서는 보컬의 리듬과 호흡을 악기에 넘깁니다.
+
+```text
+Japanese fantasy eurobeat, 172 BPM, melodic J-pop chorus, jazz fusion harmony, the exhilaration of flying through a starlit sky.
+Four-on-the-floor kick, funky syncopated electric bass, light cosmic synth arpeggios. A cascading piano pickup introduces a bright retro MIDI trumpet lead with a short ascending hook.
+Piano and trumpet call-and-response, space between phrases, seventh and ninth chords, chromatic transitions. The second chorus adds a piano counterline. One virtuosic piano solo leads into a soaring final return of the opening hook.
+Polished modern production, crisp piano attacks, smooth brass highs, distinct bass and kick.
+Youthful confident female Japanese vocals, rhythmic vocal hooks, spacious vocal phrasing.
+```
+
 **30초 시안**으로 악기 음색을 먼저 확인하세요. **전체 곡 생성**과 같은 ACE-Step XL SFT 모델과 샘플링 설정을 사용합니다. 새 작업은 기본 50단계, APG 강도 7, shift 3으로 생성합니다. 기존 프리셋에 저장된 강도는 불러올 때 유지됩니다. 길이를 바꾸면 곡의 구성과 선율도 달라질 수 있습니다. 결과는 저장 폴더의 music 아래에 기록됩니다. XL은 약 10GB의 가중치를 읽으므로 이 PC의 8GB GPU에서는 CPU와 RAM을 함께 사용합니다. [XL SFT 권장 설정](https://huggingface.co/ACE-Step/acestep-v15-xl-sft-diffusers)
 
 **생성 정보**에서 실제 전달한 설명과 보정 전후의 고역 비중을 확인할 수 있습니다. 밝은 악기나 타격음을 요청했는데 활성 구간 대부분에서 고역이 약하면 결과 아래에 안내가 뜹니다. **같은 시드로 다른 편곡 생성**을 누르면 1.7B 기획 모델의 사용 여부를 바꿔 별도 WAV 또는 OGG로 저장합니다. 완료 후 두 버전을 같은 재생 위치에서 전환할 수 있습니다. 이 기능은 생성 정보에서도 사용할 수 있습니다.
@@ -216,7 +230,7 @@ XL에서 60초 이상 음악을 기획할 때 0.8초 단위 코드의 전체 중
 
 **좌우 상관계수**가 음수면 모노 재생에서 일부 소리가 약해질 수 있습니다. 30초 중 27초 이상 같은 음높이 근처의 좁은 대역에 에너지가 집중되면 지속음 안내가 표시됩니다. 자동 XL 배경음악에서 지속음과 좌우 상쇄(상관계수 −0.1 미만)가 함께 감지되면 연주 시드를 바꿔 한 번만 더 생성합니다. 이 경우 생성 시간이 늘어나며 **생성 정보**에 재시도 사실과 최종 시드가 표시됩니다. 참고 음원, 직접 지정한 기획 방식, 의도적인 드론·앰비언트에는 이 재시도를 적용하지 않습니다. 수치로 곡의 완성도나 장르 일치 여부를 판단할 수는 없습니다.
 
-음악 후처리는 22 Hz 부근의 초저음과 강한 15.75 kHz 간섭음을 정리하고 과한 저역을 최대 4dB 줄입니다. 8~16 kHz에서 잡음처럼 넓게 퍼진 고역이 강하게 이어지면 양쪽 채널의 고역을 최대 1.5dB 낮춥니다. 로파이·카세트 같은 질감을 지정하면 이 고역 보정을 건너뜁니다. API에서는 `music_master=True`로 후처리를 켭니다.
+음악 후처리는 22 Hz 부근의 초저음과 강한 15.75 kHz 간섭음을 정리하고 과한 저역을 최대 4dB 줄입니다. 8~16 kHz에서 잡음처럼 넓게 퍼진 고역이 강하게 이어지면 양쪽 채널의 고역을 최대 1.5dB 낮춥니다. 고역 에너지 비중이 4% 이상인 곡에서는 3.5~7.5 kHz가 중역에 비해 지속적으로 튀는 구간을 최대 2dB 낮춥니다. 두 보정 모두 짧은 타격음만으로는 작동하지 않습니다. 로파이·카세트 같은 질감을 지정하면 이 고역 보정을 건너뜁니다. API에서는 `music_master=True`로 후처리를 켭니다.
 
 **노래의 보컬**은 음악 기획을 유지하면서 최종 합성 단계에서 반주보다 조금 앞으로 나오도록 요청합니다. 후처리에서는 스테레오 중앙의 300~4,000 Hz를 최대 1.2 dB 높입니다. 목소리와 같은 위치에 있는 악기도 함께 강조될 수 있습니다. 배경음악에는 이 보정을 적용하지 않습니다. 의도적으로 먼 목소리를 원하면 프롬프트에 “보컬을 멀리”라고 적어 주세요.
 

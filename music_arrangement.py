@@ -16,7 +16,7 @@ VOCAL = re.compile(
     r'|보컬|가창|발음|목소리|여성\s*리드|남성\s*리드|歌声|ボーカル|歌詞|発音', re.I)
 PLAIN_TAG = re.compile(
     r'(?:intro|verse|pre[- ]?chorus|chorus|refrain|post[- ]?chorus|instrumental|'
-    r'break|build|breakdown|bridge|final chorus|outro)(?:\s+\d+)?', re.I)
+    r'break|build|breakdown|bridge|solo|final chorus|outro)(?:\s+\d+)?', re.I)
 CAPTION_PARTS = ('style', 'groove', 'harmony', 'theme')
 CONCEPTS = engine.ROOT/'state'/'music_concepts'
 ROLES = ('intro', 'verse', 'build', 'chorus', 'break', 'return', 'solo', 'bridge', 'final', 'outro')
@@ -62,6 +62,8 @@ def instrumental_caption(text):
         return text
     # Keep genre blends when a song brief is reused in instrumental mode.
     text = re.sub(r'\bvocal\s+(?=euro[ -]?beat|trance|house|j-?pop|dance|pop|jazz|rock)', '', text, flags=re.I)
+    # Rhythm and breathing space belong to the melody even without a singer.
+    text = re.sub(r'\bvocal\s+(?=hooks?\b|phrasing\b|rhythms?\b)', 'lead ', text, flags=re.I)
     parts = re.split(r'[,;\n。、]+|(?<=[.!?])\s+', text)
     kept = []
     for part in parts:
@@ -70,18 +72,25 @@ def instrumental_caption(text):
             continue
         # Keep the instrumental half of mixed phrases like "piano with vocals".
         for phrase in re.split(r'\s+(?:with|without|and|over|featuring|backed by|but no|no)\s+', part, flags=re.I):
-            if not VOCAL.search(phrase):
+            if not VOCAL.search(phrase) and not re.fullmatch(
+                    r'\s*(?:youthful|young|confident|sweet|powerful|airy|soft|delicate|clear|expressive)\s*',
+                    phrase, re.I):
                 kept.append(phrase)
     return ', '.join(s.strip(' .') for s in kept if s.strip(' .'))
 
 
-def melody_lead(text):
-    """Prefer an explicit soloist, otherwise use the first named melodic instrument."""
+def melody_players(text):
+    """Order named players by lead role, then by first mention."""
     choices = []
     instruments = {'electric piano': r'\b(?:electric piano|rhodes)\b|일렉(?:트릭)?\s*피아노',
                    **INSTRUMENTS, 'guitar': r'\bguitars?\b|기타'}
+    matched = []
     for name, pattern in instruments.items():
         for match in re.finditer(pattern, text, re.I):
+            # An electric piano is one player, not two different keyboards.
+            if any(a <= match.start() and match.end() <= b for a, b in matched):
+                continue
+            matched.append(match.span())
             before, after = text[:match.start()], text[match.end():]
             if (re.search(r'\b(?:no|avoid|without|exclude)\b[^,.;\n]*$', before, re.I)
                     or re.match(r'\s*(?:없이|제외|금지)', after)):
@@ -89,7 +98,7 @@ def melody_lead(text):
             lead = re.search(r'\b(?:lead|solo|main)\s*$', before, re.I) or re.match(
                 r'\s*(?:lead\b|solo\b|plays the melody|리드|주선율)', after, re.I)
             choices.append((not lead, match.start(), name))
-    return min(choices)[2] if choices else 'instrumental lead'
+    return list(dict.fromkeys(name for _, _, name in sorted(choices)))
 
 
 def backing_cue(value, lead):
@@ -116,6 +125,10 @@ def concept_instructions(text, cover):
     if rhythmic_track(text):
         instructions.append('Anchor the beat. Specify which notes anticipate the beat and which leave a gap. '
                             'Preserve each genre in a fusion, including its distinctive accents.')
+        if wants_eurobeat(text) and not cover:
+            instructions.append('Contrast sections by changing lead and register over the driving pulse. '
+                                'Give the named players distinct turns. Break is a short reply to the hook. '
+                                'Reserve the featured solo for the solo cue. Bring the opening hook back in final.')
     vintage = FILTERED.search(text) or VINTAGE_MIDI.search(text) or re.search(
         r'\b(?:retro|vintage|chiptune|8.bit|16.bit|old.school)\b|복고|레트로|칩튠|レトロ', text, re.I)
     if not vintage:
@@ -183,6 +196,57 @@ def shared_score(spec, plan, update):
             if tmp:
                 tmp.unlink(missing_ok=True)
     return score
+
+
+def eurobeat_duet(text, meter, players):
+    """Reserve space for the lead and the answering player over a continuous beat."""
+    if (meter != '4' or len(players) < 2 or not wants_eurobeat(text) or not rhythmic_track(text)
+            or TWO_STEP.search(text) or re.search(
+                r'\b(?:half[- ]?time|tempo changes?|breakdown|hard stop|no kick|without drums)\b|'
+                r'하프타임|템포 변화|브레이크다운|킥 없이', text, re.I)):
+        return None
+    if not re.search(r'call[- ]and[- ]response|counterpoint|trading phrases|answers?|대위|주고받|응답', text, re.I):
+        return None
+    lead, reply = players[:2]
+    rising = 'rising ' if re.search(r'ascend|rising|상행|상승', text, re.I) else ''
+    cues = {
+        'intro': f'{reply} pickup, {lead} states the {rising}hook',
+        'verse': 'offbeat chord stabs over a steady pulse',
+        'chorus': f'{lead} holds the hook, {reply} fills the rests',
+        'return': f'{reply} varies the hook, {lead} answers offbeat',
+        'reprise': f'{lead} hook with a moving {reply} counterline',
+        'break': f'short {reply} answer over the pulse',
+        'final': f'{lead} and {reply} reunite on the opening hook in octaves',
+        'outro': 'short cadence on the opening motif',
+    }
+    if re.search(r'\bbass(?:line)?\b|베이스', text, re.I) and not re.search(
+            r'\b(?:no|without|avoid) bass\b|베이스\s*없이', text, re.I):
+        cues['verse'] = 'syncopated bass between steady kicks'
+        if re.search(r'four.on.the.floor|4.on.the.floor|포온더플로어', text, re.I):
+            cues['verse'] = 'kick on every beat, electric bass pushes the offbeats' if re.search(
+                r'electric bass|일렉 베이스', text, re.I) else 'kick on every beat, syncopated bass'
+        cues['break'] = 'bass and kick continue under a short melodic reply'
+    if re.search(r'chromatic|반음', text, re.I):
+        cues['build'] = 'chromatic chord steps into the hook'
+    if re.search(r'\bsolo\b|솔로', text, re.I) and not re.search(r'\b(?:no|without|avoid) solo\b|솔로\s*없이', text, re.I):
+        solo = next((p for p in players if re.search(rf'\b{re.escape(p)} solo\b', text, re.I)), None)
+        solo = solo or ('piano' if 'piano' in players and re.search(r'piano runs|피아노 속주', text, re.I) else lead)
+        answer = reply if lead == solo else lead
+        cues['solo'] = f'{solo} solo builds into a short {answer} answer'
+    return cues
+
+
+def duet_form(plan, text, duet):
+    # One featured solo, even on a long request. No stop or tempo change
+    # between the two hooks. Keep the return distinct from the first chorus.
+    opening = 'Main Theme' if immediate_start(text) else 'Intro'
+    ending = 'Turnaround' if plan['loop'] else 'Outro'
+    count = cue_count(plan, True)
+    form = [(2, opening), (4, 'Verse'), (7, 'Build'), (3, 'Chorus'),
+            (9, 'Break'), (8, 'Verse'), (10, 'Chorus'), (11, 'Bridge'),
+            (6, 'Solo' if 'solo' in duet else 'Instrumental'),
+            (5, 'Final Chorus'), (2, ending)]
+    return [dict(label=label) for minimum, label in form if minimum <= count]
 
 
 def instrumental_form(count, loop, text, meter, seed):
@@ -346,21 +410,38 @@ def immediate_start(text):
         r'(?:보컬|목소리|노래)(?:로|부터)\s*시작|아카펠라|イントロなし', text, re.I))
 
 
-def apply_sections(plan, text, cues, song):
+def apply_sections(plan, text, cues, song, duet=None):
     lyrics = plan['lyrics']
-    parts = vocal_parts(lyrics, plan, not steady_texture(text)) if song else backing_parts(plan, text)
+    if song:
+        parts = vocal_parts(lyrics, plan, not steady_texture(text))
+    elif duet:
+        parts = duet_form(plan, text, duet)
+    else:
+        parts = backing_parts(plan, text)
     seen = {}
     tags = []
-    for part in parts:
+    breaks, solo_index = [], None
+    if song and duet:
+        # A singer's brief can request a solo with just one [Instrumental].
+        # Assign it to the last such break unless the user placed a solo.
+        breaks = [i for i, part in enumerate(parts)
+                  if re.fullmatch(r'instrumental(?:\s+\d+)?', part['label'].strip(), re.I)]
+        explicit = any(re.match(r'\s*solo\b', part['label'], re.I) for part in parts)
+        solo_index = breaks[-1] if breaks and 'solo' in duet and not explicit else None
+    for index, part in enumerate(parts):
         label = part['label'].strip()
         key = re.sub(r'\s+\d+$', '', label.casefold())
         take = seen.get(key, 0)
         seen[key] = take+1
         role = section_role(label, take)
+        if index in breaks:
+            role = 'solo' if index == solo_index else 'break'
+        if duet and role=='chorus' and take:
+            role = 'reprise'
         detail = cues.get(role, '')
         if role=='turnaround':
             detail = 'return to opening texture'
-        change = part.get('phrasing', '')
+        change = '' if index in breaks else part.get('phrasing', '')
         if role=='intro' and detail:
             change = ''
         if detail.lower() in (label.lower(), change.lower()) or PLAIN_TAG.fullmatch(detail):
@@ -426,9 +507,10 @@ def apply_score(spec, plan, score):
                 and not SECTION.search(text) and 'concept_id' in plan)
     if original:
         caption = instrumental_caption(text) or caption
-    lead = melody_lead(text if original else text + ', ' + caption)
+    players = melody_players(text if original else text + ', ' + caption)
+    lead = players[0] if players else 'instrumental lead'
     if original:
-        caption = render_caption(BPM.sub('', caption).replace(', ,', ',').strip(' ,.'))
+        caption = render_caption(BPM.sub('', caption).replace(', ,', ',').strip(' ,.')).rstrip(' .')
     if wants_eurobeat(text) and not EUROBEAT.search(caption):
         caption = 'Eurobeat, ' + caption
     key = score['key'].strip()
@@ -447,15 +529,24 @@ def apply_score(spec, plan, score):
     manual = spec.get('structure') or any(tag.strip().lower() != 'instrumental'
                                          for tag in SECTION.findall(text))
     if 'concept_id' in plan and not manual:
+        duet = eurobeat_duet(text, plan['timesignature'], players)
         cues = {k: backing_cue(score['cues'][k], lead) for k in ROLES}
+        if duet:
+            cues.update(duet)
+            plan['lead_pair'] = players[:2]
         common_opening(spec, plan, cues, instrumental, song)
         if song:
             cues = {k: short_direction(score['cues'][k], song=True) for k in ROLES}
-        apply_sections(plan, text, cues, song)
+            if duet:
+                cues.update(duet)
+                cues.update(chorus=f'{lead} replies between sung lines',
+                            reprise=f'{players[1]} answers the vocal hook',
+                            final=f'voice up front, {lead} and {players[1]} echo the last line')
+        apply_sections(plan, text, cues, song, duet)
     if not song:
         return instrumental
     if original and VOCAL.search(text):
-        return render_caption(BPM.sub('', text).replace(', ,', ',').strip(' ,.')) + f". {plan['bpm']} BPM."
+        return render_caption(BPM.sub('', text).replace(', ,', ',').strip(' ,.')).rstrip(' .') + f". {plan['bpm']} BPM."
     voice = clean_cue(score['voice'], 240)
     if not voice or re.match(r'^(?:none|n/a|instrumental|no vocals?)\b', voice, re.I):
         voice = 'Expressive lead vocals'

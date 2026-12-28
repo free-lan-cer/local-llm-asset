@@ -6,9 +6,15 @@ import numpy as np
 
 import ace_audio
 from assets import Spec, batch_jobs, new_job
-from music_arrangement import ROLES, apply_score
+from music_arrangement import ROLES, apply_score, melody_players
 from music_plan import SECTION, make_plan
-from music_quality import analyze
+from music_quality import analyze, tame_sustained_highs
+
+
+EUROBEAT = ('Fantasy vocal eurobeat with jazz fusion, 172 BPM, piano runs, bright retro MIDI trumpet lead, '
+            'ascending melody, four-on-the-floor drums and syncopated electric bass, rhythmic vocal hooks, '
+            'spacious vocal phrasing, youthful and confident female Japanese vocals, '
+            'piano and trumpet call-and-response, instrumental solo, polished modern production.')
 
 
 def settings(**options):
@@ -34,6 +40,53 @@ def prepare(**options):
 
 
 class MusicTests(unittest.TestCase):
+    def test_eurobeat_instrumental_roles(self):
+        plan, graph = prepare(prompt=EUROBEAT)
+        tags = graph['2']['inputs']['tags']
+        cues = plan['lyrics']
+        self.assertEqual(plan['lead_pair'], ['trumpet', 'piano'])
+        self.assertEqual(plan['bpm'], 172)
+        self.assertIn('spacious lead phrasing', tags)
+        self.assertIn('bright retro MIDI trumpet lead', tags)
+        self.assertNotRegex(tags, r'(?i)vocal|youthful|upper harmonics|\.\.')
+        self.assertIn('kick on every beat', cues)
+        self.assertIn('piano fills the rests', cues)
+        self.assertIn('moving piano counterline', cues)
+        self.assertNotRegex(cues, r'half-time|brief stop')
+        self.assertEqual(cues.count('piano solo'), 1)
+        self.assertLess(cues.index('[Solo'), cues.index('[Final Chorus'))
+        self.assertEqual(melody_players('electric piano, no trumpet'), ['electric piano'])
+        self.assertNotIn('lead_pair', prepare(prompt=EUROBEAT, meter='3')[0])
+        self.assertIn('[Turnaround', prepare(prompt=EUROBEAT, loop_mode='on')[0]['lyrics'])
+
+    def test_eurobeat_song_respects_the_singer_and_manual_tags(self):
+        words = '[Intro]\n[Verse]\nそら\n[Chorus]\nあめ\n[Instrumental]\n[Final Chorus]\nあめ\n[Outro - soft pads]'
+        plan, graph = prepare(prompt=EUROBEAT, lyrics=words)
+        self.assertIn('female Japanese vocals', graph['2']['inputs']['tags'])
+        self.assertIn('trumpet replies between sung lines', plan['lyrics'])
+        self.assertIn('piano solo', plan['lyrics'])
+        self.assertIn('[Outro - soft pads]', plan['lyrics'])
+        self.assertEqual(SECTION.sub('', words), SECTION.sub('', plan['lyrics']))
+        self.assertNotIn('vocal', plan['opening']['caption'].lower())
+        manual, _ = prepare(prompt=EUROBEAT, structure='[Intro - drums alone]\n[Outro - solo trumpet]')
+        self.assertNotIn('lead_pair', manual)
+        self.assertIn('drums alone', manual['lyrics'])
+
+    def test_treble_control_preserves_short_attacks_and_stereo_balance(self):
+        rate = 48000
+        t = np.arange(2*rate)/rate
+        tone = np.sin(2*np.pi*4900*t).astype('float32')
+        audio = np.stack([tone, tone*.5], axis=1)
+        short = audio.copy()
+        short[rate//10:] = 0
+        original = short.copy()
+        self.assertEqual(tame_sustained_highs(short, rate, control_edge=True), (0, 0))
+        np.testing.assert_array_equal(short, original)
+        _, cut = tame_sustained_highs(audio, rate, control_edge=True)
+        self.assertTrue(0 < cut <= 2)
+        self.assertLess(np.linalg.norm(audio[:,0]), np.linalg.norm(tone))
+        np.testing.assert_allclose(audio[:,0], 2*audio[:,1], atol=1e-6)
+
     def test_instrumental_keeps_the_melody_without_vocal_instructions(self):
         plan, graph = prepare()
         encoder = graph['2']['inputs']
