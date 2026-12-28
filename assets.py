@@ -55,7 +55,7 @@ class Spec(BaseModel):
     bpm: int | None = Field(default=None,ge=30,le=300)
     sound: Literal['wav','ogg'] = 'wav'
     music_model: Literal['ace_step_15','ace_step_15_xl_sft','stable_audio'] = 'stable_audio'
-    music_planner: bool = True
+    music_planner: bool | None = None
     music_variation: int = Field(default=1,ge=1,le=2147483647)
     lyrics: str = Field(default='',max_length=MAX_LYRICS)
     music_master: bool = False
@@ -153,13 +153,19 @@ def picture(d, path, update):
     return dict(width=width,height=height,workflow=graph)
 
 
-def new_job(spec, root):
+def new_job(spec, root, index=0):
     d = spec.model_dump()
     if d['kind'] in MUSIC and d['music_seconds'] is None and 'bars' not in spec.model_fields_set:
         d['music_seconds'] = 120
     d['count'] = 1
     if d['seed'] is None:
         d['seed'] = random.randrange(2147483648)
+        if d['kind'] in MUSIC and d['ai'] and not d['music_compare'] and d['music_model']=='ace_step_15_xl_sft':
+            from music_plan import make_plan
+            plan = make_plan(d)
+            if plan['route']=='direct_bgm':
+                # Without LM codes the noise seed carries the variation.
+                d['seed'] = (plan['planner_seed'] + index) % 2147483648
     return dict(id=uuid.uuid4().hex[:16],spec=d,created=time.strftime('%Y-%m-%d %H:%M:%S'),
                 root=str(root),status='queued',stage='대기 중')
 
@@ -167,7 +173,7 @@ def new_job(spec, root):
 def batch_jobs(spec, root):
     first = new_job(spec, root)
     for i in range(spec.count):
-        job = new_job(spec, root) if i else first
+        job = new_job(spec, root, i) if i else first
         if spec.music_compare:
             # Save each job as independently reproducible with the same noise seed.
             job['spec'].update(seed=first['spec']['seed'], music_compare=False, music_planner=i==0)

@@ -1,0 +1,107 @@
+"""Small offline regression tests. No model loads, rendering or saved assets."""
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+import ace_audio
+from assets import Spec, batch_jobs, new_job
+from music_arrangement import ROLES, apply_score
+from music_plan import SECTION, make_plan
+from music_quality import analyze
+
+
+def settings(**options):
+    defaults = dict(kind='music', ai=True, music_seconds=300,
+                    prompt='Japanese anime ending song, dream pop and UK garage, 132 BPM, '
+                           'airy female Japanese vocals, electric piano, guitar textures, warm sub bass, '
+                           'swung two-step drums, major seventh chords, clear pronunciation')
+    return Spec(**(defaults | options))
+
+
+def prepare(**options):
+    spec = new_job(settings(**options), '.')["spec"]
+    plan = make_plan(spec)
+    # Even cached arrangements from earlier versions may include mixed cues.
+    cues = dict.fromkeys(ROLES, '')
+    cues.update(verse='Guitar answers the vocal melody', chorus='Vocals soar, bass enters',
+                intro='Soft piano', build='Rising arpeggios')
+    score = dict(style='Dream pop', groove='Syncopation', harmony='Major sevenths',
+                 theme='Rising hook', bpm=95, key='D major', cues=cues, voice='Airy vocals')
+    caption = apply_score(spec, plan, score)
+    graph = ace_audio.graph_for(spec, caption, plan['render_seconds'], plan=plan)
+    return plan, graph
+
+
+class MusicTests(unittest.TestCase):
+    def test_instrumental_keeps_the_melody_without_vocal_instructions(self):
+        plan, graph = prepare()
+        encoder = graph['2']['inputs']
+        self.assertFalse(encoder['generate_audio_codes'])
+        self.assertEqual(encoder['bpm'], 132)
+        self.assertIn('UK garage', encoder['tags'])
+        self.assertIn('electric piano carries the main melody', encoder['tags'])
+        self.assertIn('Guitar answers the electric piano melody', plan['lyrics'])
+        self.assertIn('two-step', plan['lyrics'])
+        self.assertNotRegex(encoder['tags']+plan['lyrics'], r'(?i)vocal|pronunciation|half-time')
+        self.assertNotIn('17', graph)
+        self.assertTrue(prepare(music_planner=True)[0]['planner'])
+
+    def test_lyrics_survive_reprises_and_manual_directions(self):
+        words = '[Intro]\n[Verse 1]\nあめ\n[Pre-Chorus]\nそら\n[Verse 2]\nうみ\n[Pre-Chorus]\nそら\n[Outro - solo flute]'
+        plan, graph = prepare(lyrics=words)
+        self.assertTrue(plan['planner'])
+        self.assertIn('17', graph)
+        self.assertIn('female Japanese vocals', graph['2']['inputs']['tags'])
+        self.assertEqual(SECTION.sub('', plan['lyrics']), SECTION.sub('', words))
+        self.assertIn('[Outro - solo flute]', plan['lyrics'])
+        self.assertIn('syncopated pickup', plan['lyrics'])
+        self.assertIn('sustained rise', plan['lyrics'])
+        self.assertFalse(prepare(lyrics=words, music_planner=False)[0]['planner'])
+
+    def test_direct_seeds_and_explicit_comparisons(self):
+        def seeds(**kw):
+            return [j['spec']['seed'] for j in batch_jobs(settings(**kw), '.')]
+        self.assertEqual(seeds(), seeds())
+        self.assertNotEqual(seeds(), seeds(music_variation=2))
+        self.assertEqual(seeds(seed=14), [14])
+        self.assertEqual(len(set(seeds(count=3))), 3)
+        pair = [j['spec'] for j in batch_jobs(settings(count=2, music_compare=True), '.')]
+        self.assertEqual(pair[0]['seed'], pair[1]['seed'])
+        self.assertEqual([make_plan(s)['planner'] for s in pair], [True, False])
+
+    def test_signal_guard(self):
+        rate = 48000
+        # A single test frequency with opposite polarity on the right.
+        tone = np.sin(2*np.pi*730*np.arange(rate)/rate).astype('float32')
+        audio = np.tile(np.stack([tone, -tone], axis=1), (30, 1))
+        q = analyze(audio, rate, {})
+        self.assertTrue(q['stuck_tone'] and q['phase_issue'])
+        self.assertEqual(q['dominant_seconds'], 30)
+        self.assertFalse(analyze(audio, rate, {}, steady=True)['stuck_tone'])
+        audio[:, 1] = audio[:, 0]
+        self.assertFalse(analyze(audio, rate, {})['phase_issue'])
+
+    def test_retry_is_bounded_and_skips_manual_runs(self):
+        dummy = np.ones((5, 2), dtype='float32')
+        def render(graph, **kw):
+            return dummy.copy(), 48000
+        with (patch('ace_audio.neural_audio.wait_for_engine'),
+              patch('ace_audio.engine.call', return_value=True),
+              patch('ace_audio.neural_audio.render', side_effect=render) as mocked,
+              patch('ace_audio.neural_audio.prepare_audio', return_value=dummy),
+              patch('ace_audio.neural_audio.write_audio'),
+              patch('ace_audio.pulse_candidates', return_value=[]),
+              patch('ace_audio.analyze', return_value=dict(stuck_tone=True, phase_issue=True,
+                                                           dominant_hz=730, stereo_correlation=-1, warnings=[]))):
+            spec = new_job(settings(ai=False, seed=41), '.')["spec"]
+            result = ace_audio.sound(spec, None, lambda message: None)
+            self.assertEqual(mocked.call_count, 2)
+            self.assertEqual(result['render_seed'], 42)
+            mocked.reset_mock()
+            ace_audio.sound(dict(spec, music_planner=False), None, lambda message: None)
+            self.assertEqual(mocked.call_count, 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -29,6 +29,7 @@ VINTAGE_MIDI = re.compile(r'\b(?:midi|rompler|sound[ -]?canvas)\b|미디', re.I)
 BRIGHT_ATTACK = re.compile(r'\b(?:crisp|punchy|bright|piercing|sparkling|brilliant)\b|선명|또렷|쨍한', re.I)
 ATTACK_SOURCE = re.compile(r'\b(?:piano|trumpet|brass|snare|drums?|cymbals?|hi[- ]?hats?)\b|피아노|트럼펫|브라스|스네어|드럼|심벌', re.I)
 EUROBEAT = re.compile(r'\beuro[ -]?beat\b|유로\s*비트|ユーロビート', re.I)
+TWO_STEP = re.compile(r'\b(?:UK garage|UKG|(?:two|2)[ -]?step)\b|투스텝|투 스텝|유케이 개러지', re.I)
 
 
 def wants_eurobeat(text):
@@ -62,7 +63,7 @@ def rhythmic_track(text):
             r'\b(?:drumless|beatless|free tempo|rubato|ambient|no drums|without percussion)\b'
             r'|드럼\s*없이|무박|앰비언트|루바토', text, re.I):
         return False
-    return wants_eurobeat(text) or bool(re.search(
+    return wants_eurobeat(text) or bool(TWO_STEP.search(text)) or bool(re.search(
         r'\b(?:dance|funk|trance|house|techno|disco|drum and bass|edm|groov\w*|syncopat\w*|'
         r'breakbeat|rhythmic\w*|offbeat|four.on.the.floor|driving drums)\b|탄막|댄스|리드미컬|리듬감|'
         r'그루브|싱코페이션|당김음|트랜스|ダンス|グルーヴ', text, re.I))
@@ -260,10 +261,22 @@ def make_plan(spec):
         lyrics = '[Instrumental]'
     else:
         lyrics = sections(text, spec.get('structure',''), loop, seconds)
+    # XL can synthesize from the caption and instrumental form alone. Its 1.7B
+    # planner is useful for aligning sung text but can lock long instrumentals
+    # into a single texture. Preserve explicit API and A/B choices.
+    planner = spec.get('music_planner')
+    if cover:
+        route, planner = 'cover', False
+    elif planner is not None:
+        route = 'manual'
+    elif not spec.get('lyrics', '').strip() and spec.get('music_model') == 'ace_step_15_xl_sft':
+        route, planner = 'direct_bgm', False
+    else:
+        route, planner = 'planned', True
     plan = dict(bpm=bpm, bpm_source=tempo_from, keyscale=key, key_source=key_from,
                 timesignature=meter, loop=loop, render_seconds=render_seconds,
                 lyrics=lyrics, language=language,
-                planner=not cover and spec.get('music_planner',True))
+                planner=planner, route=route)
     if not cover:
         plan.update(plan_identity(spec, plan))
     return plan

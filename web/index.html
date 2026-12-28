@@ -60,8 +60,9 @@
 <button type="button" id="nextVariation" title="도입부와 편곡을 유지하고 이어지는 멜로디를 바꿉니다">다음 변주 ›</button>
 </div><span id="chars"></span></div></div>
 <div id="lyricsLabel" hidden><div class="line"><label for="lyrics">가사</label><button type="button" class="small" id="writeLyrics">가사 만들기</button></div>
-<textarea id="lyrics" rows="5" maxlength="12000" aria-describedby="lyricChars" placeholder="직접 입력하거나 프롬프트로 가사를 만들어 보세요."></textarea>
-<div class="line under"><span id="lyricPace"></span><span id="lyricChars"></span></div></div>
+<textarea id="lyrics" rows="5" maxlength="12000" aria-describedby="lyricPace lyricChars" placeholder="직접 입력하거나 프롬프트로 가사를 만들어 보세요."></textarea>
+<div class="line under"><span id="lyricPace"></span><span id="lyricChars"></span></div>
+<button type="button" class="small" id="fitLyrics" hidden></button></div>
 <div id="musicLength" class="row" hidden>
 <label>길이 (초) <small id="musicTime"></small><input id="musicSeconds" type="number" min="10" max="1000" step="1" required value="120" title="10~1,000초 · 최대 16분 40초"></label>
 <label id="loopLabel" class="toggle"><input type="checkbox" id="loop"><span></span>게임용 반복 재생</label>

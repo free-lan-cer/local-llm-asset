@@ -73,8 +73,16 @@ function opts(values){return values.map(([k,v])=>'<option value="'+esc(k)+'">'+e
 let song=false;
 let musicSettings={};
 let variation=1;
-const usesPlanner=()=>!isCover()&&(musicSettings.music_planner!==false||
- musicSettings.reference_mode==='cover'||val('prompt').trim()!==musicSettings.prompt);
+const plannerOverride=()=>musicSettings.reference_mode!=='cover'&&song===!!musicSettings.lyrics&&
+ val('prompt').trim()===musicSettings.prompt?musicSettings.music_planner:null;
+const directBgm=()=>!song&&!isCover()&&plannerOverride()==null;
+function jobSettings(j){
+ const s={...j.spec};
+ // Old dashboard jobs persisted the default as a user choice. A/B jobs really selected it.
+ if(s.music_model==='ace_step_15_xl_sft'&&s.ai&&!j.meta.music_plan?.route&&!j.variant_of&&!j.comparison)
+  delete s.music_planner;
+ return s
+}
 $('nextVariation').onclick=()=>{variation++;changed()};
 $('prevVariation').onclick=()=>{variation--;changed()};
 let reference=null,refMode='timbre',refStart=0,uploading=false,refVersion=0;
@@ -149,6 +157,17 @@ $('musicReference').ondragover=e=>{e.preventDefault();e.currentTarget.classList.
 $('musicReference').ondragleave=e=>e.currentTarget.classList.remove('drag');
 $('musicReference').ondrop=e=>{e.preventDefault();e.currentTarget.classList.remove('drag');addReference(e.dataTransfer.files[0])};
 const musicLength=()=>isCover()?reference.seconds:+val('musicSeconds');
+function lyricLengthHint(lines,lyrics){
+ const prompt=val('prompt').trim(),previous=prompt===musicSettings.prompt?musicSettings:{};
+ const tempo=prompt.match(/(\d{2,3})\s*(?:bpm|비피엠|박\/분)|(?:bpm|비피엠|분당)\s*[:=]?\s*(\d{2,3})/i);
+ const bpm=previous.bpm||+(tempo?.[1]||tempo?.[2]);
+ const meter=previous.meter||prompt.match(/([234])\s*\/\s*4|(6)\s*\/\s*8/)?.[0]?.[0]||'4';
+ if(isCover()||lines<12||!(bpm>=30&&bpm<=300)||meter==='6')return 0;
+ const breaks=lyrics.match(/\[(?:intro|instrumental|break|outro)\b[^\]\n]*\]\s*(?=\[|$)/gi)||[];
+ const seconds=Math.ceil((lines*2+breaks.length*4)*Number(meter)*60/bpm);
+ return seconds<=+$('musicSeconds').max&&musicLength()<seconds*.8?seconds:0
+}
+$('fitLyrics').onclick=()=>{set('musicSeconds',$('fitLyrics').value);changed()};
 const planned=j=>j.meta.music_plan?.planner?'음악 기획':'직접 생성';
 const meterName=m=>m==='6'?'6/8':m+'/4';
 function count(n){
@@ -160,14 +179,20 @@ function changed(){
  $('chars').textContent=val('prompt').length+' / '+$('prompt').maxLength;
  $('lyricChars').textContent=val('lyrics').length+' / '+$('lyrics').maxLength;
  if(music&&song){
-  const lines=val('lyrics').replace(/\[[^\]\n]*\]/g,'').split('\n').filter(line=>line.replace(/\\\s*$/,'').trim()).length;
+  const lyrics=val('lyrics').replace(/\\[ \t]*$/gm,'');
+  const lines=lyrics.replace(/\[[^\]\n]*\]/g,'').split('\n').filter(line=>line.trim()).length;
   const seconds=musicLength();
-  $('lyricPace').textContent=lines&&seconds>0?lines+'행 · 간주 포함 평균 '+(seconds/lines).toFixed(1)+'초/행':''
+  $('lyricPace').textContent=lines&&seconds>0?lines+'행 · 간주 포함 평균 '+(seconds/lines).toFixed(1)+'초/행':'';
+  const roomy=lyricLengthHint(lines,lyrics);
+  show('fitLyrics',!!roomy);
+  $('fitLyrics').value=roomy;
+  $('fitLyrics').textContent='한 행에 두 마디씩 여유 있게 · '+refTime(roomy)+'로 변경'
  }
  $('helper').textContent=$('ai').checked?'Gemma로 프롬프트 다듬기':'원문 사용 · 영어 권장';
  show('typeRow',!music);show('musicHeader',music);show('assetSize',!music);
  show('musicReference',music);
- show('variationTools',music&&usesPlanner());
+ show('variationTools',music&&!isCover()&&plannerOverride()!==false);
+ $('nextVariation').title=directBgm()?'악기와 편곡 지시를 유지하고 새 시드로 생성합니다':'전주 기획을 유지하고 이어지는 멜로디를 바꿉니다';
  $('variationLabel').textContent='변주 '+variation;
  $('prevVariation').disabled=variation<=1;
  $('nextVariation').disabled=variation>=2147483647;
@@ -176,7 +201,8 @@ function changed(){
  show('lyricsLabel',music&&song);show('loopLabel',music&&!song&&!isCover());
  show('sample',music&&(!isCover()||musicLength()>30));show('sampleNote',!$('sample').hidden);
  $('sampleNote').textContent=isCover()?'30초 시안은 원곡의 처음 30초를 편곡합니다.':
-  usesPlanner()?'같은 프롬프트와 변주 번호로 기본 편곡을 유지합니다. 다른 멜로디를 원하면 다음 변주를 선택하세요.':
+  directBgm()?'악기와 리듬을 바탕으로 직접 연주합니다. 새 멜로디를 원하면 다음 변주를 선택하세요.':
+  plannerOverride()!==false?'같은 프롬프트와 변주 번호로 기본 편곡을 유지합니다. 다른 멜로디를 원하면 다음 변주를 선택하세요.':
   '음악 기획을 끈 설정입니다. 같은 편곡에서도 시드에 따라 멜로디가 달라집니다.';
  show('writeLyrics',music&&song&&!val('lyrics').trim());
  $('lyrics').required=music&&song;
@@ -234,9 +260,10 @@ function spec(){
   if(reference)Object.assign(d,{reference_id:reference.id,reference_mode:refMode,
    reference_start:isCover()?0:refStart,reference_strength:+val('refStrength')/100});
   if(d.prompt===previous.prompt){
-   for(const k of ['bpm','keyscale','meter','structure','music_planner','music_steps','music_cfg','music_temperature'])if(previous[k]!=null)d[k]=previous[k]
+   for(const k of ['bpm','keyscale','meter','structure','music_steps','music_cfg','music_temperature'])if(previous[k]!=null)d[k]=previous[k]
   }
-  if(previous.reference_mode==='cover'&&!isCover())delete d.music_planner;
+  if(plannerOverride()!=null)d.music_planner=plannerOverride();
+  if(directBgm()&&(variation!==(previous.music_variation??1)||previous.prompt!==d.prompt||previous.lyrics))d.seed=null;
  }else Object.assign(d,{duration:+val('duration'),sound:val('sound')});
  return d
 }
@@ -251,7 +278,7 @@ function musicResult(j){
  const pair=comparisonPair(),index=pair.indexOf(j);
  const other=index>=0?pair[1-index]:done().find(x=>x.id===j.variant_of||x.variant_of===j.id||
   (j.comparison&&x.comparison===j.comparison&&x.id!==j.id));
- const alternate=p.reference?.mode!=='cover'&&(q?.limited_highs||q?.concentrated_pitches||q?.static_tone)?
+ const alternate=p.reference?.mode!=='cover'&&(q?.limited_highs||q?.concentrated_pitches||q?.static_tone||q?.phase_issue||q?.stuck_tone)?
   '<button class="secondary" data-action="alternate">같은 시드로 다른 편곡 생성</button>':'';
  const badges=[j.spec.lyrics?'노래':'배경음악','설정 '+p.bpm+' BPM'];
  if(index>=0)badges.unshift(index===0?'버전 A':'버전 B');
@@ -259,7 +286,7 @@ function musicResult(j){
  if(j.spec.music_model==='ace_step_15')badges.push('빠른 시안');
  if(q?.crossfade_ms)badges.push('반복 재생');
  if(p.reference)badges.push(p.reference.mode==='cover'?'원곡 편곡':'음색 참고');
- if(p.variation&&p.planner)badges.push('변주 '+p.variation);
+ if(p.variation&&(p.planner||p.route==='direct_bgm'))badges.push('변주 '+p.variation);
  return '<div class="musicResult"><div class="line"><div class="tags">'+badges.map(v=>'<span>'+esc(v)+'</span>').join('')+
  '</div><button class="secondary" data-action="useReference">이 곡 참고</button>'+(other?'<button class="secondary" data-switch="'+other.id+'">'+switchText+' '+icon('right')+'</button>':alternate)+
  '</div>'+(q?.warnings?.length?'<small class="warning">'+esc(q.warnings.join(' · '))+'</small>':'')+'</div>'
@@ -271,7 +298,7 @@ function musicDetails(data){
  const guidance=data.details.audio_workflow['12']?.class_type==='AssetForgeAceAPG'?'APG ':'CFG ';
  const check=p.code_check,r=p.reference;
  const concept=p.concept_id&&p.arrangement==='gemma'?'<h3>공통 편곡 · '+esc(p.concept_id.slice(0,8))+'</h3><small>'+
-   (p.concept_unsaved?'저장 실패':p.concept_reused?'저장한 편곡 사용':'새 편곡 저장')+(p.planner?' · 변주 '+p.variation:'')+
+   (p.concept_unsaved?'저장 실패':p.concept_reused?'저장한 편곡 사용':'새 편곡 저장')+(p.planner||p.route==='direct_bgm'?' · 변주 '+p.variation:'')+
    (p.opening?'<br>공통 전주 '+p.opening.codes/5+'초 · '+esc(p.opening.direction):'')+'</small>':'';
  const source=r?'<h3>참고 음원</h3><p>'+esc(r.name)+' · '+(r.mode==='cover'?'원곡 편곡':
   '음색 참고 · '+refTime(r.start)+' – '+refTime(Math.min(r.seconds,r.start+30))+' · '+Math.round(r.strength*100)+'%')+'</p>':'';
@@ -285,6 +312,8 @@ function musicDetails(data){
  (q.air_pct!=null?'<br>고역 4~20 kHz '+q.high_pct+'% · 8~20 kHz '+q.air_pct+'%'+
  (q.before?.air_pct!=null?' (보정 전 '+q.before.air_pct+'%)':''):'')+
  '<br>전체 가청 대역에서 각 대역이 차지하는 에너지 비중입니다.</small>'+
+ (q.stereo_correlation!=null?'<small>좌우 상관계수 '+q.stereo_correlation+' · 음수일 때 모노 재생에서 소리가 약해질 수 있습니다.</small>':'')+
+ (p.signal_retry?'<small>첫 생성에서 지속음과 좌우 상쇄가 함께 감지되어 다른 시드로 한 번 더 생성했습니다.</small>':'')+
  (q.eq?.treble_cut_db>0?'<small>잡음처럼 이어지는 고역을 최대 '+q.eq.treble_cut_db+' dB 낮췄습니다.</small>':'')+
  (q.eq?.presence_db>0?'<small>보컬이 더 잘 들리도록 중앙 중역을 최대 '+q.eq.presence_db+' dB 높였습니다.</small>':'')+
  (q.pulse_bpms?.length?'<small>오디오에서 검출한 박동 후보 '+esc(q.pulse_bpms.join(' · '))+' BPM<br>반박과 두 배 박자가 함께 잡힐 수 있습니다.</small>':'')+
@@ -363,7 +392,7 @@ async function refresh(){
    const music=location.hash==='#music';
    const audition=music?comparisonPair()[1]:null;
    selected=audition?.id||done().find(j=>music?typeOf(j.spec.kind)==='music':j.spec.kind==='background')?.id||(!music?done()[0]?.id:undefined);
-   setup(audition?.spec.kind||(music?'music':'background'),audition?.spec);navigate('studio');
+   setup(audition?.spec.kind||(music?'music':'background'),audition?jobSettings(audition):undefined);navigate('studio');
   }
   const job=find(focusJob);
   if(job?.status==='done'){
@@ -483,11 +512,11 @@ document.addEventListener('click',async e=>{
     const result=await api('music-variant',{id:j.id});
     focusJob=result.ids[0];if($('modal').open)close();
     toast('같은 시드의 다른 편곡을 대기열에 추가했습니다.');await refresh();break}
-   case 'load':setup(j.spec.kind,j.spec);toast('시드를 포함한 설정을 불러왔습니다.');break;
+   case 'load':setup(j.spec.kind,jobSettings(j));toast('시드를 포함한 설정을 불러왔습니다.');break;
    case 'redo':{
-    const next={...j.spec,seed:null,count:1};
-    // Fresh takes use today's planner default. Keep deliberate A/B variants.
-    if(!j.meta.music_plan?.concept_id&&next.music_model==='ace_step_15_xl_sft'&&next.ai&&!next.lyrics&&!j.variant_of&&!j.comparison)delete next.music_planner;
+    const next={...jobSettings(j),seed:null,count:1};
+    if(next.music_model==='ace_step_15_xl_sft'&&!next.lyrics&&next.music_planner==null)
+     next.seed=crypto.getRandomValues(new Uint32Array(1))[0]>>>1;
     await submit(next);break}
    case 'save':if(mode==='music'&&uploading)throw Error('참고 음원 준비 중입니다.');dialog('프리셋 저장','<input id="name" maxlength="48" placeholder="프리셋 이름"><button class="primary" data-action="store">저장</button>');$('name').focus();break;
    case 'store':{

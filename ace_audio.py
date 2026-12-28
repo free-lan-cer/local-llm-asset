@@ -123,7 +123,8 @@ def sound(spec, path, update):
     prompt = arrange(spec, plan, update)
     translated = plan.get('arrangement')=='gemma' and bool(re.search(r'[가-힣ぁ-ヿ一-鿿]',spec['prompt']))
     intent = spec['prompt']+' '+prompt
-    checks = dict(bright_attacks=expects_bright_attacks(intent), melodic_changes=expects_melodic_changes(intent))
+    checks = dict(bright_attacks=expects_bright_attacks(intent), melodic_changes=expects_melodic_changes(intent),
+                  steady=steady_texture(spec['prompt']))
     local_nodes = True
     if spec.get('music_model') == 'ace_step_15_xl_sft':
         # Studio can also attach to a separately started ComfyUI instance.
@@ -160,6 +161,16 @@ def sound(spec, path, update):
                 raise ValueError('내보낼 구간이 무음입니다.')
             data *= .89 / peak
             quality = analyze(data, rate, transition, **checks)
+            # A repeated note by itself can be intentional. Retry only when it
+            # coincides with broad stereo cancellation on an automatic XL BGM.
+            if (attempt == 0 and plan['route']=='direct_bgm' and not spec.get('reference_id')
+                    and quality['stuck_tone'] and quality['phase_issue']):
+                plan['signal_retry'] = dict(seed=graph['5']['inputs']['seed'],
+                                            dominant_hz=quality['dominant_hz'],
+                                            stereo_correlation=quality['stereo_correlation'])
+                update('지속음과 좌우 상쇄 동시 감지 · 다른 시드로 한 번 더 생성')
+                del data
+                continue
             if spec.get('music_master'):
                 update('음색과 음량 조정 중')
                 raw = quality
@@ -170,7 +181,7 @@ def sound(spec, path, update):
                 quality.update(before=raw,eq=eq)
             break
         except ValueError as exc:
-            if attempt == 2:
+            if attempt == 2 or plan.get('signal_retry'):
                 raise RuntimeError(f'정상적인 음악 생성에 실패했습니다: {exc}') from exc
     update('오디오 저장')
     if plan['bpm_source'] in ('manual', 'prompt'):

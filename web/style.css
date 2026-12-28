@@ -168,7 +168,8 @@ dialog img{max-height:75vh;max-width:84vw;display:block}
 #loopLabel{margin-top:27px;justify-content:center}
 #sample{height:49px;padding:0 12px;font-size:13px}
 #sampleNote{font-size:12px;word-break:keep-all;margin-top:-10px}
-#writeLyrics{color:#c7b2ff}
+#writeLyrics,#fitLyrics{color:#c7b2ff}
+#fitLyrics{margin-top:6px;white-space:normal;text-align:left;word-break:keep-all}
 #promptTools{justify-content:space-between}
 #variationTools{display:flex;align-items:center;gap:8px;font-variant-numeric:tabular-nums}
 #variationTools button{color:#ceb8ff;min-height:24px;font-size:12px;font-weight:600}

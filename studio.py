@@ -124,7 +124,7 @@ def post(route,data):
             with lock:
                 writing_lyrics = False
         lyrics = result['lyrics'].strip()
-        if (lyrics and (spec.music_seconds or 120) >= 45 and spec.music_planner
+        if (lyrics and (spec.music_seconds or 120) >= 45 and spec.music_planner is not False
                 and not spec.structure and not SECTION.search(spec.prompt)
                 and not immediate_start(spec.prompt) and not steady_texture(spec.prompt)
                 and not re.match(r'^\[intro\b', lyrics, re.I)):

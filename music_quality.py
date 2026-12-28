@@ -158,7 +158,26 @@ def pulse_candidates(data, rate):
     return [round(60*rate/(step*int(i)), 1) for i in strongest]
 
 
-def analyze(data, rate, loop_info, *, bright_attacks=False, melodic_changes=False):
+def dominant_tone(peaks, shares, audible):
+    """Most seconds in any 30 s window dominated by one narrow midrange pitch."""
+    # Only independent seconds. Omit quiet frames without closing gaps in time.
+    hz = np.asarray(peaks)[::2]
+    mask = audible[::2] & (np.asarray(shares)[::2] >= .18)
+    if len(hz) < 30 or not mask.any():
+        return 0, None
+    pitch = np.rint(69+12*np.log2(hz/440)).astype(int)
+    best, frequency = 0, None
+    for note in np.unique(pitch[mask]):
+        matches = (pitch == note) & mask
+        counts = np.convolve(matches, np.ones(30, dtype=int), 'valid')
+        start = int(np.argmax(counts))
+        if counts[start] > best:
+            best = int(counts[start])
+            frequency = int(np.median(hz[start:start+30][matches[start:start+30]]))
+    return best, frequency
+
+
+def analyze(data, rate, loop_info, *, bright_attacks=False, melodic_changes=False, steady=False):
     """Report symptoms, never grade composition or EQ a track to a fixed target."""
     energy = energy_blocks(data, rate)
     active = np.flatnonzero(energy > max(.001, energy.max()*.02))
@@ -170,12 +189,17 @@ def analyze(data, rate, loop_info, *, bright_attacks=False, melodic_changes=Fals
     edges = [20,125,250,500,1000,2000,4000,8000,16000,20000]
     levels = []
     peaks = []
+    narrow_hz, narrow_share = [], []
     for i in range(0,len(frames),10):
         block = rfft(frames[i:i+10]*window)
         spectrum = (abs(block)**2).sum(axis=1)
         power += spectrum.sum(axis=0)
         peaks.extend(66+spectrum[:,66:1481].argmax(axis=1))
         levels.append(np.add.reduceat(spectrum[:,:edges[-1]],edges[:-1],axis=1))
+        hz = 200 + spectrum[:,200:2500].argmax(axis=1)
+        narrow = np.take_along_axis(spectrum, hz[:,None]+np.arange(-4,5), axis=1)
+        narrow_hz.extend(hz)
+        narrow_share.extend(narrow.sum(axis=1) / np.maximum(levels[-1].sum(axis=1),1e-12))
     total = max(power[20:20000].sum(),1e-12)
     low = round(float(100*power[20:250].sum()/total),1)
     mid = round(float(100*power[500:4000].sum()/total),1)
@@ -188,6 +212,20 @@ def analyze(data, rate, loop_info, *, bright_attacks=False, melodic_changes=Fals
     upper = bands[:,edges.index(4000):].sum(axis=1)
     air_band = bands[:,edges.index(8000):].sum(axis=1)
     audible = energy > max(1e-12, energy.max()*.001)
+    seconds, frequency = dominant_tone(narrow_hz, narrow_share, audible)
+    stereo = None
+    if data.shape[1] == 2:
+        # Accumulate a 2x2 matrix without allocating two full float64 tracks.
+        gram = np.einsum('ij,ik->jk', data, data, dtype=np.float64)
+        denom = np.sqrt(gram[0,0]*gram[1,1])
+        if denom > 1e-12:
+            stereo = round(float(gram[0,1]/denom), 3)
+    phase_issue = stereo is not None and stereo < -.1
+    stuck = not steady and seconds >= 27
+    if phase_issue:
+        warnings.append('좌우 신호가 반대로 움직여 모노 재생 시 일부 소리가 약해질 수 있습니다.')
+    if stuck:
+        warnings.append(f'30초 중 {seconds}초에서 약 {frequency} Hz 부근의 소리가 두드러집니다.')
     thin = ((upper < energy*.0035) & (air_band < energy*.0002)) | (air_band < energy*.0001)
     limited = bool(bright_attacks and audible.any() and thin[audible].mean() >= .8)
     if limited:
@@ -216,6 +254,8 @@ def analyze(data, rate, loop_info, *, bright_attacks=False, melodic_changes=Fals
     if loop_info and len(active)>1 and np.diff(active).max()>10:
         warnings.append('루프 안에 1초 이상 조용한 구간이 있음')
     return dict(low_pct=low, mid_pct=mid, high_pct=high, air_pct=air, limited_highs=limited,
+                stereo_correlation=stereo, phase_issue=phase_issue, stuck_tone=stuck,
+                dominant_seconds=seconds, dominant_hz=frequency,
                 top_three_pitch_pct=top_three_pct, concentrated_pitches=concentrated,
                 section_change_pct=change, static_tone=static_tone,
                 quiet_tail=tail, warnings=warnings, whistle=whistle, **loop_info)
