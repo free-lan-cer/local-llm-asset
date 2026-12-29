@@ -86,6 +86,8 @@ def connect_artwork(job, previous):
         old = source['spec']
         if old['kind'] not in TYPES or ' '.join(old['prompt'].split())!=key:
             continue
+        if (spec['kind']=='icon')!=(old['kind']=='icon'):
+            continue
         details = source['details']
         plan = details.get('image_plan',{})
         # An intermediate is saved before legacy latent enlargement. Do not use

@@ -45,6 +45,23 @@ class ImagePlanning(unittest.TestCase):
         self.assertEqual(plan['medium'], 'render')
         self.assertEqual(plan['checkpoint'], engine.CHECKPOINT)
 
+    def test_skill_icon_uses_its_own_composition(self):
+        spec = Spec(kind='icon',prompt='ice mage spell').model_dump()
+        plan = image_plan.make_plan(spec,dict(subject='character',aspect='tall'))
+        self.assertEqual(plan['native'],(1024,1024))
+        self.assertEqual(plan['output'],(256,256))
+        self.assertFalse(plan['full'])
+        self.assertIn('skill icon',plan['prompt'])
+        self.assertEqual(image_plan.make_plan(dict(spec,width=64,height=64),{})['output'],(64,64))
+
+    def test_render_styles_do_not_change_the_source_frame(self):
+        spec = request('anime knight, full body',render_3d=True)
+        a,b = [image_plan.make_plan(dict(spec,visual_style=profile),{},guide_size=(832,1216))
+               for profile in ('anime','painted')]
+        self.assertEqual(a['native'],b['native'])
+        self.assertIn('stylized',a['prompt'])
+        self.assertIn('semi-realistic',b['prompt'])
+
     def test_full_figure_is_never_center_cropped(self):
         spec = request('full body mage', width=96, height=96)
         plan = image_plan.make_plan(spec, {})

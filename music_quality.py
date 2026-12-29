@@ -112,6 +112,27 @@ def tame_sustained_highs(data, rate, *, control_edge=False):
     return hiss, edge_cut
 
 
+def soften_locked_bands(data,rate,quality):
+    """Attenuate only exceptionally persistent narrow peaks, linked across stereo."""
+    if not quality.get('tone_lock'):
+        return data,[]
+    applied = []
+    for band in sorted(quality['persistent_bands'],key=lambda b:-b['share'])[:5]:
+        hz = band['hz']
+        if band['occupancy']<85 or band['share']<3.5 or any(abs(hz-b['hz'])<20 for b in applied):
+            continue
+        cut = min(12.,10*np.log10(band['share']/2.25))
+        # Zero-phase narrow notch in parallel with the original signal. Limit the
+        # depth so a melodic note passing through that frequency stays audible.
+        wet = filtered(data,rate,tf2sos(*iirnotch(hz,hz/12.,rate)))
+        dry = float(10**(-cut/20))
+        wet *= 1-dry
+        wet += data*dry
+        data = wet
+        applied.append(dict(hz=hz,cut_db=round(float(cut),1)))
+    return data,applied
+
+
 def master(data, rate, raw, *, tame_highs=True, vocals=False):
     """Correct excess lows and narrow interference without saturating peaks."""
     bass_db = -min(4, max(0, (raw['low_pct']-45)*.12))
@@ -122,6 +143,7 @@ def master(data, rate, raw, *, tame_highs=True, vocals=False):
         data += (10**(bass_db/20)-1)*band(220,'lowpass')
     if raw['whistle']:
         data = filtered(data, rate, tf2sos(*iirnotch(15750,45,rate)))
+    data,band_cuts = soften_locked_bands(data,rate,raw)
     reduction, edge_cut = (tame_sustained_highs(data, rate, control_edge=raw['high_pct'] >= 4)
                            if tame_highs else (0.0, 0.0))
     presence = lift_center(data, rate) if vocals else 0.0
@@ -129,7 +151,8 @@ def master(data, rate, raw, *, tame_highs=True, vocals=False):
     # per-sample gain would introduce new harmonics in exposed lead instruments.
     if np.max(np.abs(data)) < 1e-6:
         raise ValueError('보정 후 신호가 너무 약합니다.')
-    return data, dict(bass_db=round(bass_db,1), presence_db=presence, treble_cut_db=reduction, edge_cut_db=edge_cut)
+    return data, dict(bass_db=round(bass_db,1), presence_db=presence, treble_cut_db=reduction,
+                      edge_cut_db=edge_cut,band_cuts=band_cuts)
 
 
 def section_change(bands):
@@ -196,7 +219,135 @@ def dominant_tone(peaks, shares, audible):
     return best, frequency
 
 
-def analyze(data, rate, loop_info, *, bright_attacks=False, melodic_changes=False, steady=False):
+def persistent_bands(power,frames,audible):
+    """Find narrow ridges that dominate for most of a track, independent of stereo phase."""
+    active = frames[::2][audible[::2]]
+    if len(active)<20:
+        return []
+    peaks,_ = find_peaks(power[:3500],distance=14)
+    peaks = [int(i) for i in peaks if i>=180]
+    total = max(1e-12,power[20:20000].sum())
+    result = []
+    for hz in sorted(peaks,key=lambda i:-power[i])[:24]:
+        share = power[hz-4:hz+5].sum()/total
+        if share < .025:
+            continue
+        occupancy = np.mean(active[:,hz-4:hz+5].sum(1)>.01)
+        if occupancy>=.75:
+            result.append(dict(hz=hz,share=round(100*float(share),2),occupancy=round(100*float(occupancy),1)))
+    return result
+
+
+def phrase_repetition(data,rate):
+    """Look for multi-second cycles in changing midrange spectra, not just similar beats."""
+    hop = rate//10
+    n = len(data)//hop
+    if n<300:
+        return 0.
+    win = np.hanning(hop).astype('float32')
+    edges = np.unique(np.rint(np.geomspace(14,240,49)).astype(int))
+    bands = []
+    for i in range(0,n,128):
+        block = data[i*hop:min(i+128,n)*hop].reshape(-1,hop,data.shape[1])
+        power = (abs(rfft(block*win[None,:,None],axis=1)[:,:240])**2).sum(axis=2)
+        energy = np.add.reduceat(power,edges[:-1],axis=1)
+        bands.append(np.sqrt(energy/np.maximum(energy.sum(1,keepdims=True),1e-9)))
+    x = np.concatenate(bands)
+    length = min(480,n)
+    best = 0.
+    for i in range(0,n-length+1,60):
+        block = x[i:i+length]
+        centered = block-block.mean(0)
+        norms = np.linalg.norm(centered,axis=1)
+        if np.mean(norms>.05)<.8:
+            continue
+        unit = centered/np.maximum(norms[:,None],.05)
+        ac = correlate(unit,unit,mode='full',method='fft')[length-1:,unit.shape[1]-1]
+        # At least three cycles in the window, with peaks at two successive lags.
+        lag = np.arange(15,length//3+1)
+        score = np.minimum(ac[lag]/(length-lag),ac[2*lag]/(length-2*lag))
+        best = max(best,float(score.max()))
+    return round(best*100,1)
+
+
+def _tuning_votes(power):
+    """Circular offsets within a semitone, independent of key and chord changes."""
+    # Multiple prominent peaks must agree. A single bend or vibrato is not evidence.
+    band = power[:,220:1601]
+    peaks = (band>power[:,219:1600]) & (band>power[:,221:1602])
+    bins = np.argpartition(np.where(peaks,band,0),-10,axis=1)[:,-10:]+220
+    rows = np.arange(len(power))[:,None]
+    strength = power[rows,bins]
+    valid = peaks[rows,bins-220] & (strength>strength.max(axis=1,keepdims=True)*.04)
+    a,b,c = [np.log(np.maximum(power[rows,bins+i],1e-18)) for i in (-1,0,1)]
+    hz = bins + np.clip(.5*(a-c)/np.minimum(a-2*b+c,-1e-9),-.5,.5)
+    weight = np.sqrt(strength)*valid
+    vote = (weight*np.exp(2j*np.pi*12*np.log2(hz/440))).sum(1)/np.maximum(weight.sum(1),1e-12)
+    return np.where(valid.sum(1)>=3,vote,0)
+
+
+def _local_pulse(block,rate):
+    # Measure onset periodicity at 200 Hz. Reduce FFT cost on long tracks.
+    stride = max(1,rate//6000)
+    mono = block.mean(axis=1)
+    x = mono[:len(mono)//stride*stride].reshape(-1,stride).mean(axis=1)
+    size,step = rate//(20*stride),rate//(200*stride)
+    frames = np.lib.stride_tricks.sliding_window_view(x,size)[::step]
+    spectrum = np.log1p(100*np.abs(rfft(frames*np.hanning(size).astype('float32'))))
+    onset = np.maximum(spectrum[2:]-spectrum[:-2],0).mean(axis=1)
+    onset -= onset.mean()
+    ac = correlate(onset,onset,mode='full')[len(onset)-1:len(onset)+241]
+    peaks,_ = find_peaks(ac/max(1e-9,float(ac[0])),height=.10,distance=4)
+    return [(60*rate/(stride*step*i),float(ac[i]/ac[0])) for i in peaks if i>=40]
+
+
+def continuity(data,rate,votes,audible,pulse_target=None):
+    """Require two consecutive outlying windows against a clear majority."""
+    def sustained(bad):
+        return [(i-1)*10 for i in range(1,len(bad)) if bad[i-1] and bad[i] and
+                (i==1 or not bad[i-2])]
+    n = len(data)//(10*rate)
+    result = dict(pulse_drift=[],tuning_drift=[])
+    if n<6:
+        return result
+    votes = np.where(audible[::2],np.asarray(votes)[::2],0)[:10*n].reshape(n,10)
+    tuning = votes.mean(axis=1)
+    sure = np.abs(tuning)>.48
+    if sure.sum()>=max(5,n*.55):
+        phase = np.angle(tuning)/(2*np.pi)
+        distance = np.abs((phase[:,None]-phase+.5)%1-.5)
+        support = ((distance<.14)&sure).sum(axis=1)
+        center = int(np.argmax(np.where(sure,support,0)))
+        if support[center]>=max(3,sure.sum()*.60):
+            result['tuning_drift'] = sustained(sure & (distance[center]>.29))
+    pulses = [_local_pulse(data[i*10*rate:(i+1)*10*rate],rate) for i in range(n)]
+    if pulse_target:
+        # A diffuse groove can have no strong peaks at all. Compare only explicitly
+        # rhythmic requests, excluding intro and outro. Tolerate half/double time.
+        scores = [max((score for bpm,score in row
+                       if abs((np.log2(bpm/pulse_target)+.5)%1-.5)<.08),default=0.)
+                  for row in pulses[1:-1]]
+        weak = np.asarray(scores)<.30
+        result['pulse_support_pct'] = round(float(100*(1-weak.mean())),1)
+        result['weak_pulse'] = bool(weak.mean()>.55 or
+                                    np.any(np.convolve(weak.astype(int),np.ones(4),'valid')==4))
+    pulses = [[peak for peak in row if peak[1]>=.32] for row in pulses]
+    strong = [max(p,key=lambda pair:pair[1])[0] for p in pulses if p]
+    if len(strong)>=max(5,n*.55):
+        # Half and double time have the same phase in log2 tempo. Accept a
+        # supporting peak as well as the loudest one (e.g. double-time fills).
+        phase = np.log2(strong)
+        support = (np.abs((phase[:,None]-phase+.5)%1-.5)<.065).sum(axis=1)
+        if support.max()>=max(3,len(strong)*.60):
+            base = strong[int(support.argmax())]
+            result['pulse_drift'] = sustained([
+                bool(p) and all(abs((np.log2(bpm/base)+.5)%1-.5)>.115 for bpm,_ in p)
+                for p in pulses])
+    return result
+
+
+def analyze(data, rate, loop_info, *, bright_attacks=False, melodic_changes=False, steady=False,
+            check_continuity=False,pulse_target=None):
     """Report symptoms, never grade composition or EQ a track to a fixed target."""
     energy = energy_blocks(data, rate)
     active = np.flatnonzero(energy > max(.001, energy.max()*.02))
@@ -208,10 +359,13 @@ def analyze(data, rate, loop_info, *, bright_attacks=False, melodic_changes=Fals
     edges = [20,125,250,500,1000,2000,4000,8000,16000,20000]
     levels = []
     peaks = []
-    narrow_hz, narrow_share = [], []
+    narrow_hz, narrow_share, votes, spectra = [], [], [], []
     for i in range(0,len(frames),10):
         block = rfft(frames[i:i+10]*window)
         spectrum = (abs(block)**2).sum(axis=1)
+        if check_continuity:
+            votes.extend(_tuning_votes(spectrum))
+            spectra.append(spectrum[:,:3505]/np.maximum(spectrum[:,20:20000].sum(1,keepdims=True),1e-12))
         power += spectrum.sum(axis=0)
         peaks.extend(66+spectrum[:,66:1481].argmax(axis=1))
         levels.append(np.add.reduceat(spectrum[:,:edges[-1]],edges[:-1],axis=1))
@@ -231,6 +385,12 @@ def analyze(data, rate, loop_info, *, bright_attacks=False, melodic_changes=Fals
     upper = bands[:,edges.index(4000):].sum(axis=1)
     air_band = bands[:,edges.index(8000):].sum(axis=1)
     audible = energy > max(1e-12, energy.max()*.001)
+    if check_continuity:
+        loop_info = dict(loop_info,**continuity(data,rate,votes,audible,pulse_target))
+        ridges = persistent_bands(power,np.vstack(spectra),audible)
+        locked = sum(p['share'] for p in ridges)>=18 or any(p['share']>=12 for p in ridges)
+        loop_info.update(persistent_bands=ridges,tone_lock=locked,
+                         phrase_repeat_pct=phrase_repetition(data,rate))
     seconds, frequency = dominant_tone(narrow_hz, narrow_share, audible)
     stereo = None
     if data.shape[1] == 2:

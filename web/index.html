@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ko"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Asset Forge · 로컬 에셋 스튜디오</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/style.css?v=visual1">
+<title>Asset Forge · 로컬 에셋 스튜디오</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/style.css?v=visual2">
 </head><body>
 <header><div class="wrap bar"><a class="brand" href="/"><img src="/logo.svg" alt="">Asset Forge</a>
 <nav id="nav"><button data-tab="studio"><i data-i="studio"></i>생성 스튜디오</button><button data-tab="library"><i data-i="grid"></i>보관함</button><button data-tab="queue"><i data-i="queue"></i>작업 대기열 <span id="badge"></span></button><button data-tab="presets"><i data-i="bookmark"></i>프리셋</button></nav>
@@ -26,8 +26,16 @@
 <label id="soundLabel">저장 형식<select id="sound"><option value="wav">WAV</option><option value="ogg">OGG Vorbis</option></select></label></div>
 <div id="imageHeader" class="segments" role="group" aria-label="출력 방식">
 <button type="button" data-output="image" aria-pressed="true">그림 · 자동</button>
+<button type="button" data-output="icon" aria-pressed="false">스킬 아이콘</button>
 <button type="button" data-output="render" aria-pressed="false">3D 렌더</button>
 <button type="button" data-output="model" aria-pressed="false">모델 · GLB</button>
+</div>
+<div id="visualStyle" role="group" aria-label="화풍">
+<span>화풍</span>
+<button type="button" data-look="auto" aria-pressed="true">자동</button>
+<button type="button" data-look="anime" aria-pressed="false">애니 원화</button>
+<button type="button" data-look="painted" aria-pressed="false">반실사</button>
+<button type="button" data-look="realistic" aria-pressed="false">실사</button>
 </div>
 <section id="imageReference" aria-label="참고 이미지">
 <input type="file" id="imageFile" accept="image/jpeg,image/png,image/webp" hidden>
@@ -112,4 +120,4 @@
 <section id="other" hidden></section></main>
 <dialog id="modal"><div class="line"><h2 id="modalTitle"></h2><button data-action="close" title="닫기"><i data-i="close"></i></button></div><div id="modalBody"></div></dialog>
 <div id="toast" role="status" hidden></div>
-<script src="/app.js?v=visual1"></script></body></html>
+<script src="/app.js?v=acesampling1"></script></body></html>

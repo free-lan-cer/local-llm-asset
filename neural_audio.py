@@ -116,9 +116,14 @@ def render(graph, *, diagnostics=None, timeout=1800):
         if history:
             outputs = history.get('outputs', {})
             if diagnostics is not None:
+                cached = {node for kind, msg in history.get('status', {}).get('messages', [])
+                          if kind == 'execution_cached' for node in msg.get('nodes', [])}
                 for result in outputs.values():
-                    if 'plan_check' in result:
-                        diagnostics['plan_check'] = result['plan_check']
+                    for name in ('plan_check','ace_sampling'):
+                        if result.get(name):
+                            diagnostics[name] = result[name]
+                if '5' in cached and graph.get('5',{}).get('class_type') == 'AssetForgeAceSampler':
+                    diagnostics['ace_sampling'] = [dict(reused=True)]
             entries = outputs.get('7', {}).get('audio', [])
             if not entries:
                 messages = history.get('status', {}).get('messages', [])

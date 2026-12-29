@@ -65,8 +65,16 @@ def rhythmic_track(text):
         return False
     return wants_eurobeat(text) or bool(TWO_STEP.search(text)) or bool(re.search(
         r'\b(?:dance|funk|trance|house|techno|disco|drum and bass|edm|groov\w*|syncopat\w*|'
-        r'breakbeat|rhythmic\w*|offbeat|four.on.the.floor|driving drums)\b|탄막|댄스|리드미컬|리듬감|'
+        r'breakbeat|rhythmic\w*|offbeat|four.on.the.floor|driving drums|rock|j-?pop|metal|fusion drums)\b|탄막|댄스|리드미컬|리듬감|'
         r'그루브|싱코페이션|당김음|트랜스|ダンス|グルーヴ', text, re.I))
+
+
+def flexible_pulse(text):
+    """Do not penalize intentional changes of tempo or metre."""
+    return bool(re.search(
+        r'\b(?:rubato|free[- ]time|free tempo|beatless|drumless|tempo (?:shifts?|changes?|map)|'
+        r'variable tempo|ritardando|accelerando|polymeter|changing (?:meter|metre)|mixed meters?)\b|'
+        r'템포\s*(?:변화|변경)|변박|루바토|무박|박자\s*(?:전환|변경)',text,re.I))
 
 
 def instrumental_sections(first, second, text, loop, seconds, immediate):
@@ -265,16 +273,16 @@ def make_plan(spec):
         lyrics = '[Instrumental]'
     else:
         lyrics = sections(text, spec.get('structure',''), loop, seconds)
-    # XL can synthesize from the caption and instrumental form alone. Its 1.7B
-    # planner is useful for aligning sung text but can lock long instrumentals
-    # into a single texture. Preserve explicit API and A/B choices.
+    # Use the same semantic music planner for melodic XL instrumentals and songs.
+    # Keep intentionally static textures, explicit overrides and covers independent.
     planner = spec.get('music_planner')
     if cover:
         route, planner = 'cover', False
     elif planner is not None:
         route = 'manual'
     elif not spec.get('lyrics', '').strip() and spec.get('music_model') == 'ace_step_15_xl_sft':
-        route, planner = 'direct_bgm', False
+        planner = not steady_texture(text)
+        route = 'planned_bgm' if planner else 'direct_bgm'
     else:
         route, planner = 'planned', True
     plan = dict(bpm=bpm, bpm_source=tempo_from, keyscale=key, key_source=key_from,

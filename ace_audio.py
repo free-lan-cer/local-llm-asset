@@ -1,12 +1,14 @@
 """Prompt-first music generation with the local ACE-Step 1.5 models."""
 import math
 import re
+import time
 import numpy as np
 import engine
 import music_reference
 import neural_audio
 from music_arrangement import arrange
-from music_plan import FILTERED, expects_bright_attacks, expects_melodic_changes, make_plan, steady_texture
+from music_plan import (FILTERED, SECTION, expects_bright_attacks, expects_melodic_changes,
+                        flexible_pulse, make_plan, rhythmic_track, steady_texture)
 from music_quality import analyze, export_section, master, pulse_candidates
 
 MODEL = 'acestep_v1.5_turbo.safetensors'
@@ -62,12 +64,18 @@ def graph_for(spec, prompt, seconds, attempt=0, *, plan=None, local_nodes=True):
         '7': node('PreviewAudio', audio=['11', 0]),
     }
     if xl and local_nodes and graph['5']['inputs']['cfg'] > 1:
+        if plan.get('cached_sampler'):
+            graph['5']['class_type'] = 'AssetForgeAceSampler'
         graph['12'] = node('AssetForgeAceAPG', model=['9', 0])
         graph['5']['inputs']['model'] = ['12', 0]
     vocal_mix = bring_vocal_forward(spec) and not plan.get('mix_unavailable')
-    if local_nodes and plan['planner'] and (plan.get('opening') or vocal_mix):
+    instrumental_mix = (local_nodes and plan.get('instrumental_mix') and plan['planner']
+                        and not spec.get('lyrics') and not plan.get('instrumental_mix_unavailable'))
+    if local_nodes and plan['planner'] and (plan.get('opening') or vocal_mix or instrumental_mix):
         graph['2']['class_type'] = 'AssetForgeAceContinue'
         graph['2']['inputs'].pop('generate_audio_codes')
+    if instrumental_mix:
+        graph['2']['inputs'].update(mix_tags=plan['instrumental_mix'],instrumental_mix=True)
     if vocal_mix:
         mix = prompt.rstrip(' .')+'. '+VOCAL_MIX
         if not plan['planner']:
@@ -107,7 +115,49 @@ def graph_for(spec, prompt, seconds, attempt=0, *, plan=None, local_nodes=True):
     return graph
 
 
+def performance_risk(quality):
+    issues = []
+    if quality.get('tone_lock'):
+        issues.append('고정된 주파수 대역이 곡 전반을 지배함')
+    elif quality.get('stuck_tone'):
+        issues.append('장시간 지속음')
+    if quality.get('phase_issue'):
+        issues.append('좌우 상쇄')
+    if quality.get('phrase_repeat_pct',0)>=76:
+        issues.append('짧은 악구가 연속 반복됨')
+    if quality.get('pulse_drift'):
+        issues.append('박동 변화')
+    if quality.get('weak_pulse'):
+        issues.append('요청한 박동이 약한 구간')
+    if quality.get('tuning_drift'):
+        issues.append('조율 변화')
+    if quality.get('concentrated_pitches'):
+        issues.append('특정 음높이에 과도하게 집중됨')
+    return issues
+
+
+def take_risk(quality):
+    """Compare clear failures first, then continuity. A tie keeps the first take."""
+    return (bool(quality.get('tone_lock')),
+            bool(quality.get('stuck_tone') or quality.get('phase_issue')),
+            bool(quality.get('concentrated_pitches') or quality.get('phrase_repeat_pct',0)>=76),
+            len(performance_risk(quality)), -quality.get('pulse_support_pct',0))
+
+
+def alternate_plan(plan,quality):
+    """Keep the requested song parameters, but do not reuse a collapsed LM prefix."""
+    alternate = dict(plan,planner_seed=(plan['planner_seed']+104729)%2147483648)
+    alternate.pop('opening',None)
+    if any(take_risk(quality)[:3]):
+        # XL can synthesize directly from the full section map without audio codes.
+        alternate.update(planner=False,route='recovery_bgm')
+        alternate.pop('instrumental_mix',None)
+        alternate.pop('instrumental_mix_unavailable',None)
+    return alternate
+
+
 def sound(spec, path, update):
+    started = time.perf_counter()
     seconds = neural_audio.duration(spec)
     plan = make_plan(spec)
     if spec.get('reference_id'):
@@ -130,26 +180,43 @@ def sound(spec, path, update):
         # Studio can also attach to a separately started ComfyUI instance.
         neural_audio.wait_for_engine()
         local_nodes = bool(engine.call(engine.COMFY+'/object_info/AssetForgeAcePlan', timeout=30))
+        if local_nodes:
+            node = engine.call(engine.COMFY+'/object_info/AssetForgeAceSampler', timeout=30)
+            plan['cached_sampler'] = 'AssetForgeAceSampler' in node
         if not local_nodes:
             plan['legacy_engine'] = True
             spec = dict(spec, music_cfg=min(spec.get('music_cfg',3.5),3.5))
-    if plan.get('opening') or (plan['planner'] and bring_vocal_forward(spec)):
+    if plan.get('opening') or plan.get('instrumental_mix') or (plan['planner'] and bring_vocal_forward(spec)):
         neural_audio.wait_for_engine()
         info = engine.call(engine.COMFY+'/object_info/AssetForgeAceContinue', timeout=30) if local_nodes else {}
         fields = info.get('AssetForgeAceContinue', {}).get('input', {})
+        if plan.get('instrumental_mix') and 'instrumental_mix' not in fields.get('optional', {}):
+            plan['instrumental_mix_unavailable'] = True
         if bring_vocal_forward(spec) and 'mix_tags' not in fields.get('optional', {}):
             plan['mix_unavailable'] = True
         if plan.get('opening') and (not fields or not engine.call(
                 engine.COMFY+'/object_info/AssetForgeAceOpening', timeout=30)):
             plan.pop('opening')
             plan['opening_unavailable'] = True
+    automatic = (plan['route']=='planned_bgm' and not spec.get('reference_id')
+                 and not spec.get('structure') and not any(t.strip().casefold()!='instrumental' for t in SECTION.findall(spec['prompt']))
+                 and not flexible_pulse(spec['prompt']) and not re.search(
+                     r'microtonal|detuned|pitch bend|tape wobble|미분음|디튠|피치 벤드',spec['prompt'],re.I))
+    pulse_target = (plan['bpm'] if automatic and rhythmic_track(spec['prompt'])
+                    and plan['bpm_source'] in ('manual','prompt') else None)
+    candidate = None
+    timings = []
     for attempt in range(3):
         graph = graph_for(spec, prompt, plan['render_seconds'], attempt, plan=plan, local_nodes=local_nodes)
-        update('노래 생성 중' if spec.get('lyrics') else '배경음악 생성 중')
+        update(('노래 생성 중' if spec.get('lyrics') else '배경음악 생성 중')+
+               (' · 두 번째 연주 비교' if candidate else ''))
         diagnostics = {}
-        decoded, rate = neural_audio.render(graph, diagnostics=diagnostics,
-                                            timeout=max(1800, 4*plan['render_seconds']))
         try:
+            render_start = time.perf_counter()
+            decoded, rate = neural_audio.render(graph, diagnostics=diagnostics,
+                                                timeout=max(1800, 4*plan['render_seconds']))
+            timings.append(dict(render_seconds=round(time.perf_counter()-render_start,2),
+                                sampling=diagnostics.get('ace_sampling',[{}])[0]))
             update('음악 구간 정리 및 신호 검사')
             rendered = neural_audio.prepare_audio(decoded, rate, plan['render_seconds'], spec['kind'],
                                                    fade=not plan['loop'])
@@ -160,29 +227,61 @@ def sound(spec, path, update):
             if peak < 1e-4:
                 raise ValueError('내보낼 구간이 무음입니다.')
             data *= .89 / peak
-            quality = analyze(data, rate, transition, **checks)
-            # A repeated note by itself can be intentional. Retry only when it
-            # coincides with broad stereo cancellation on an automatic XL BGM.
-            if (attempt == 0 and plan['route']=='direct_bgm' and not spec.get('reference_id')
-                    and quality['stuck_tone'] and quality['phase_issue']):
-                plan['signal_retry'] = dict(seed=graph['5']['inputs']['seed'],
-                                            dominant_hz=quality['dominant_hz'],
-                                            stereo_correlation=quality['stereo_correlation'])
-                update('지속음과 좌우 상쇄 동시 감지 · 다른 시드로 한 번 더 생성')
-                del data
+            quality = analyze(data, rate, transition, check_continuity=automatic,pulse_target=pulse_target,**checks)
+            issues = performance_risk(quality)
+            if attempt==0 and automatic and issues:
+                # A new noise seed alone leaves the same semantic performance in place.
+                # Keep the first take until a usable, lower-risk replacement exists.
+                candidate = (data,rate,quality,transition,graph,diagnostics,plan)
+                plan = alternate_plan(plan,quality)
+                plan['signal_retry'] = dict(seed=graph['5']['inputs']['seed'],issues=issues,
+                                            planner_seed=candidate[-1]['planner_seed'],used_alternative=False,
+                                            alternative_route=plan['route'])
+                update(' · '.join(issues)+' 감지 · '+('다른 기획으로 비교 중' if plan['planner'] else '구간별 직접 합성으로 비교 중'))
                 continue
-            if spec.get('music_master'):
-                update('음색과 음량 조정 중')
-                raw = quality
-                data, eq = master(data, rate, raw, tame_highs=not FILTERED.search(spec['prompt']),
-                                  vocals=bring_vocal_forward(spec))
-                data *= .89 / np.max(np.abs(data))
-                quality = analyze(data, rate, transition, **checks)
-                quality.update(before=raw,eq=eq)
+            if candidate:
+                retry = plan['signal_retry']
+                retry.update(alternative_issues=issues,alternative_seed=graph['5']['inputs']['seed'])
+                retry['used_alternative'] = take_risk(quality)<take_risk(candidate[2])
+                retry.update(primary_support=candidate[2].get('pulse_support_pct'),
+                             alternative_support=quality.get('pulse_support_pct'))
             break
-        except ValueError as exc:
-            if attempt == 2 or plan.get('signal_retry'):
+        except (ValueError,RuntimeError,OSError) as exc:
+            if candidate:
+                plan['signal_retry']['alternative_failed'] = True
+                break
+            if not isinstance(exc,ValueError):
+                raise
+            if attempt == 2:
                 raise RuntimeError(f'정상적인 음악 생성에 실패했습니다: {exc}') from exc
+    if candidate and not plan['signal_retry']['used_alternative']:
+        retry = plan['signal_retry']
+        data,rate,quality,transition,graph,diagnostics,plan = candidate
+        plan['signal_retry'] = retry
+    candidate = None
+    if spec.get('music_master'):
+        update('음색과 음량 조정 중')
+        raw = quality
+        data, eq = master(data, rate, raw, tame_highs=not FILTERED.search(spec['prompt']),
+                          vocals=bring_vocal_forward(spec))
+        data *= .89 / np.max(np.abs(data))
+        recheck = bool(eq.get('band_cuts'))
+        quality = analyze(data, rate, transition,check_continuity=recheck,pulse_target=pulse_target,**checks)
+        quality.update(before=raw,eq=eq)
+        for key in ('tuning_drift','pulse_drift','weak_pulse','pulse_support_pct',
+                    'tone_lock','persistent_bands','phrase_repeat_pct'):
+            if key in raw and not recheck:
+                quality[key] = raw[key]
+    for key,label in [('pulse_drift','박동'),('tuning_drift','조율')]:
+        if quality.get(key):
+            at = quality[key][0]
+            quality['warnings'].append(f'{at//60}:{at%60:02d} 부근에서 {label} 변화가 감지됐습니다. 의도된 변화일 수 있습니다.')
+    if quality.get('weak_pulse'):
+        quality['warnings'].append('요청한 BPM 부근의 박동이 약한 구간이 이어집니다.')
+    if quality.get('tone_lock'):
+        quality['warnings'].append('비교 후에도 특정 주파수에 소리가 집중돼 있습니다. 다음 변주를 권장합니다.')
+    if quality.get('phrase_repeat_pct',0)>=76:
+        quality['warnings'].append('여러 마디의 비슷한 소리가 연달아 반복되는 구간이 있습니다.')
     update('오디오 저장')
     if plan['bpm_source'] in ('manual', 'prompt'):
         quality['pulse_bpms'] = pulse_candidates(data, rate)
@@ -194,11 +293,15 @@ def sound(spec, path, update):
         quality['warnings'].append('공통 전주 기능이 로드되지 않아 편곡 지시만 공유했습니다. 스튜디오를 재시작해 주세요.')
     if plan.get('mix_unavailable'):
         quality['warnings'].append('보컬 합성 설정을 적용하려면 스튜디오와 ComfyUI를 재시작해 주세요.')
+    if plan.get('instrumental_mix_unavailable'):
+        quality['warnings'].append('배경음 전용 합성 설정을 쓰려면 스튜디오와 ComfyUI를 재시작해 주세요.')
     if plan.get('concept_unsaved'):
         quality['warnings'].append('공통 편곡을 저장하지 못했습니다. 저장 공간을 확인하세요.')
     if plan.get('arrangement')=='fallback':
         quality['warnings'].append('Gemma 편곡을 사용할 수 없어 기본 구성으로 생성했습니다.')
     neural_audio.write_audio(path, data, rate, spec['sound'])
+    plan['timings'] = timings
     return dict(seconds=round(len(data)/rate, 3), sample_rate=rate, prompt=prompt,
+                generation_seconds=round(time.perf_counter()-started,2),
                 model=graph['1']['inputs']['unet_name'], audio_workflow=graph, render_seed=graph['5']['inputs']['seed'],
                 attempts=attempt+1, music_plan=plan, quality=quality, translated=translated)

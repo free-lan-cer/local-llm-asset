@@ -1,5 +1,7 @@
 """Asset Forge's local ComfyUI nodes for ACE-Step 1.5."""
 import re
+import time
+import logging
 from pathlib import Path
 
 import numpy as np
@@ -147,19 +149,28 @@ class AceContinue:
                       duration=("FLOAT", {"min": 10, "max": ACE_MAX_SECONDS}), cfg_scale=("FLOAT",),
                       temperature=("FLOAT",), top_p=("FLOAT",), top_k=("INT",), min_p=("FLOAT",))
         return {"required": fields, "optional": {"opening": ("ASSETFORGE_ACE_OPENING",),
-                                                  "mix_tags": ("STRING", {"default": ""})}}
+                                                  "mix_tags": ("STRING", {"default": ""}),
+                                                  "instrumental_mix": ("BOOLEAN", {"default": False})}}
 
     RETURN_TYPES = ("CONDITIONING",)
     FUNCTION = "encode"
     CATEGORY = "audio/assetforge"
 
-    def encode(self, clip, tags, timesignature, opening=None, mix_tags="", **settings):
+    def encode(self, clip, tags, timesignature, opening=None, mix_tags="", instrumental_mix=False, **settings):
         options = dict(settings, timesignature=int(timesignature), generate_audio_codes=True)
         tokens = clip.tokenize(tags, **options)
         if mix_tags:
-            # Only the diffusion model sees the mix instruction. Keep LM prompts,
-            # lyric tokens, duration and both planning seeds exactly as before.
-            tokens["qwen3_06b"] = clip.tokenize(mix_tags, **options)["qwen3_06b"]
+            # The semantic planner gets full playing directions. Keep an ordered,
+            # non-sung section map for synthesis instead of one static token.
+            mix_options = options
+            if instrumental_mix:
+                sections = re.findall(r'\[([^\]\n]+)\]',options['lyrics'])
+                labels = [re.split(r'\s+-\s+',tag,maxsplit=1)[0].strip() for tag in sections]
+                mix_options = dict(options,lyrics='\n\n'.join('['+tag+']' for tag in labels) or '[Instrumental]')
+            mix = clip.tokenize(mix_tags, **mix_options)
+            tokens["qwen3_06b"] = mix["qwen3_06b"]
+            if instrumental_mix:
+                tokens["lyrics"] = mix["lyrics"]
         if opening is None:
             return (clip.encode_from_tokens_scheduled(tokens),)
 
@@ -188,6 +199,159 @@ class AceContinue:
                 raise ValueError("ACE-Step 곡 구성 길이가 예상과 다릅니다.")
             extra["audio_codes"] = [codes]
         return (result,)
+
+
+class _AceConditions:
+    """One sampler invocation, one fixed positive and its ConditioningZeroOut."""
+
+    def __init__(self, diffusion):
+        self.diffusion = diffusion
+        self.original = diffusion.prepare_condition
+        self.inputs = None
+        self.order = None
+        self.cache = {}
+        self.preparations = self.paired = self.single = 0
+        self.split = False
+
+    def prepare(self,*args,**kwargs):
+        if self.order is None:
+            return self.original(*args,**kwargs)
+        # The native ACE prepare_condition replaces src_latents with LM hints
+        # or reference audio in all three cover modes. Only the decoder needs
+        # the changing noise. Evaluate the encoders at batch size one.
+        order = self.order
+        if order not in self.cache:
+            if not self.cache:
+                def first(v):
+                    return v[:1] if torch.is_tensor(v) and v.ndim else v
+                hidden,mask,context = self.original(*(first(v) for v in args),
+                                                     **{k:first(v) for k,v in kwargs.items()})
+                self.preparations += 1
+                # Native forward replaces the negative hidden states in-place.
+                # Keep separate storage to protect the positive cache.
+                null = self.diffusion.null_condition_emb.to(hidden).expand_as(hidden).clone()
+                self.cache[(0,)] = (hidden,mask,context)
+                self.cache[(1,)] = (null,mask,context)
+            if len(order)==2:
+                self.cache[order] = tuple(None if a is None else torch.cat((a,b),dim=0)
+                                          for a,b in zip(self.cache[order[:1]],self.cache[order[1:]]))
+        return self.cache[order]
+
+    def forward(self,apply,params):
+        order = tuple(params['cond_or_uncond'])
+        if order not in ((0,),(1,),(0,1),(1,0)) or len(order)!=params['input'].shape[0]:
+            raise RuntimeError('Unsupported ACE guidance batch')
+        self.order = order
+        try:
+            output = apply(params['input'],params['timestep'],**params['c'])
+            if len(order)==2:
+                self.paired += 1
+            else:
+                self.single += 1
+            return output
+        finally:
+            self.order = None
+
+    def compatible(self,positive,negative):
+        if self.inputs is not None:
+            return positive is self.inputs[0] and negative is self.inputs[1]
+        flag = 'replace_with_null_embeds'
+        if (flag in positive or set(negative)!=set(positive)|{flag}
+                or negative[flag].cond is not True or 'refer_audio' not in positive):
+            return False
+        for key in positive:
+            a,b = positive[key].cond,negative[key].cond
+            if key in ('c_crossattn','lyric_embed'):
+                if a.shape!=b.shape:
+                    return False
+            elif torch.is_tensor(a):
+                if a is not b and not torch.equal(a,b):
+                    return False
+            elif a!=b:
+                return False
+        self.inputs = (positive,negative)
+        return True
+
+    def calculate(self,params):
+        import comfy.model_management as mm
+        from comfy.samplers import calc_cond_batch
+        model,conds = params['model'],params['conds']
+        options = params['model_options']
+        # Let Comfy's own VRAM estimator decide whether to pack both branches.
+        # Keep its area handling, APG, noise, scheduler and number of steps.
+        if (self.diffusion.prepare_condition==self.prepare and len(conds)==2
+                and all(c and len(c)==1 for c in conds)
+                and not options.get('model_function_wrapper')
+                and self.compatible(conds[0][0]['model_conds'],conds[1][0]['model_conds'])):
+            shared = conds[0][0]['model_conds']
+            neg = dict(conds[1][0],model_conds=shared)
+            options = dict(options,model_function_wrapper=self.forward)
+            if not self.split:
+                try:
+                    return calc_cond_batch(model,[conds[0],[neg]],params['input'],params['sigma'],options)
+                except Exception as exc:
+                    if not mm.is_oom(exc):
+                        raise
+                    self.split = True
+                    logging.warning('ACE: retrying current step in separate passes after OOM')
+                mm.soft_empty_cache()
+            # Distinct keys force separate passes. Keep positive text for the
+            # first preparation even when Comfy evaluates the null row first.
+            flag = 'replace_with_null_embeds'
+            neg['model_conds'] = {**shared,flag:conds[1][0]['model_conds'][flag]}
+            conds = [conds[0],[neg]]
+        return calc_cond_batch(model,conds,params['input'],params['sigma'],options)
+
+
+class AceCachedSampler:
+    """Keep the original KSampler, with local ACE-only fixed conditioning."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        from nodes import KSampler
+        return KSampler.INPUT_TYPES()
+
+    RETURN_TYPES = ('LATENT',)
+    FUNCTION = 'sample'
+    CATEGORY = 'audio/assetforge'
+
+    def sample(self,model,**inputs):
+        from nodes import KSampler
+        import comfy.model_management as mm
+        started = time.perf_counter()
+        sampler = KSampler()
+        diffusion = model.get_model_object('diffusion_model')
+        cache = None
+        fallback = False
+        result = None
+        if (type(diffusion).__name__=='AceStepConditionGenerationModel'
+                and inputs['latent_image']['samples'].shape[0]==1 and inputs['cfg']>1
+                and not model.model_options.get('sampler_calc_cond_batch_function')
+                and hasattr(diffusion,'prepare_condition') and hasattr(diffusion,'null_condition_emb')):
+            cache = _AceConditions(diffusion)
+            cache.original = model.get_model_object('diffusion_model.prepare_condition')
+            patched = model.clone()
+            patched.add_object_patch('diffusion_model.prepare_condition',cache.prepare)
+            patched.set_model_sampler_calc_cond_batch_function(cache.calculate)
+            try:
+                result = sampler.sample(model=patched,**inputs)
+            except Exception as exc:
+                if not isinstance(exc,(TypeError,AttributeError,KeyError,IndexError)):
+                    raise
+                logging.warning('ACE optimized sampler unavailable, retrying stock KSampler: %s',exc)
+                fallback = True
+            finally:
+                cache.cache.clear()
+                cache.inputs = None
+        if result is None:
+            if fallback:
+                mm.soft_empty_cache()
+            result = sampler.sample(model=model,**inputs)
+        report = dict(preparations=cache.preparations if cache else 0,
+                      paired=cache.paired if cache else 0,single=cache.single if cache else 0,
+                      fallback=fallback,seconds=round(time.perf_counter()-started,2))
+        logging.info('Asset Forge ACE sampling: %s',report)
+        return {'ui':{'ace_sampling':[report]},'result':result}
 
 
 class AceProjectedGuidance:
@@ -289,6 +453,7 @@ class AcePlanChoice:
         return {"ui": {"plan_check": [report]}, "result": (alternative if use_second else primary,)}
 
 
-NODE_CLASS_MAPPINGS = {"AssetForgeAceAPG": AceProjectedGuidance, "AssetForgeAcePlan": AcePlanChoice,
+NODE_CLASS_MAPPINGS = {"AssetForgeAceSampler": AceCachedSampler,
+                       "AssetForgeAceAPG": AceProjectedGuidance, "AssetForgeAcePlan": AcePlanChoice,
                        "AssetForgeAceOpening": AceOpening, "AssetForgeAceContinue": AceContinue,
                        "AssetForgeAceReference": AceReferenceAudio, "AssetForgeAceTimbre": AceReferenceTimbre}

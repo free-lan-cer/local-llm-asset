@@ -44,6 +44,7 @@ class Spec(BaseModel):
     height: int | None = Field(default=None,ge=16,le=4096)
     format: Literal['png','webp'] = 'png'
     render_3d: bool = False
+    visual_style: Literal['auto','anime','painted','realistic'] = 'auto'
     image_refine: bool = True
     image_reference: str = Field(default='',pattern=r'^$|^[a-f0-9]{32}$')
     image_strength: float | None = Field(default=None,ge=.15,le=.90)
@@ -191,8 +192,8 @@ def new_job(spec, root, index=0):
         if d['kind'] in MUSIC and d['ai'] and not d['music_compare'] and d['music_model']=='ace_step_15_xl_sft':
             from music_plan import make_plan
             plan = make_plan(d)
-            if plan['route']=='direct_bgm':
-                # Without LM codes the noise seed carries the variation.
+            if plan['route'] in ('direct_bgm','planned_bgm'):
+                # A prompt and variation give a reproducible first performance.
                 d['seed'] = (plan['planner_seed'] + index) % 2147483648
     return dict(id=uuid.uuid4().hex[:16],spec=d,created=time.strftime('%Y-%m-%d %H:%M:%S'),
                 root=str(root),status='queued',stage='대기 중')

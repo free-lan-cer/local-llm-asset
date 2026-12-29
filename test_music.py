@@ -40,6 +40,20 @@ def prepare(**options):
 
 
 class MusicTests(unittest.TestCase):
+    def test_cached_sampler_keeps_xl_settings(self):
+        spec = new_job(settings(seed=42), '.')['spec']
+        plan = make_plan(spec)
+        stock = ace_audio.graph_for(spec, spec['prompt'], 300, plan=plan)
+        fast = ace_audio.graph_for(spec, spec['prompt'], 300, plan=dict(plan,cached_sampler=True))
+        self.assertEqual(fast['5']['class_type'], 'AssetForgeAceSampler')
+        self.assertEqual(stock['5']['class_type'], 'KSampler')
+        fast['5']['class_type'] = 'KSampler'
+        self.assertEqual(fast, stock)
+        for options in [dict(music_cfg=1), dict(music_model='ace_step_15')]:
+            graph = ace_audio.graph_for(dict(spec,**options), spec['prompt'], 300,
+                                        plan=dict(plan,cached_sampler=True))
+            self.assertEqual(graph['5']['class_type'], 'KSampler')
+
     def test_eurobeat_instrumental_roles(self):
         plan, graph = prepare(prompt=EUROBEAT)
         tags = graph['2']['inputs']['tags']
@@ -90,14 +104,19 @@ class MusicTests(unittest.TestCase):
     def test_instrumental_keeps_the_melody_without_vocal_instructions(self):
         plan, graph = prepare()
         encoder = graph['2']['inputs']
-        self.assertFalse(encoder['generate_audio_codes'])
+        self.assertEqual(plan['route'],'planned_bgm')
+        self.assertEqual(graph['2']['class_type'],'AssetForgeAceContinue')
+        self.assertTrue(encoder['instrumental_mix'])
         self.assertEqual(encoder['bpm'], 132)
         self.assertIn('UK garage', encoder['tags'])
         self.assertIn('electric piano carries the main melody', encoder['tags'])
         self.assertIn('Guitar answers the electric piano melody', plan['lyrics'])
         self.assertIn('two-step', plan['lyrics'])
         self.assertNotRegex(encoder['tags']+plan['lyrics'], r'(?i)vocal|pronunciation|half-time')
-        self.assertNotIn('17', graph)
+        self.assertIn('17', graph)
+        self.assertIn('14', graph)
+        self.assertFalse(prepare(music_planner=False)[0]['planner'])
+        self.assertFalse(prepare(prompt='ambient drone, static texture')[0]['planner'])
         self.assertTrue(prepare(music_planner=True)[0]['planner'])
 
     def test_lyrics_survive_reprises_and_manual_directions(self):
@@ -112,7 +131,7 @@ class MusicTests(unittest.TestCase):
         self.assertIn('sustained rise', plan['lyrics'])
         self.assertFalse(prepare(lyrics=words, music_planner=False)[0]['planner'])
 
-    def test_direct_seeds_and_explicit_comparisons(self):
+    def test_bgm_seeds_and_explicit_comparisons(self):
         def seeds(**kw):
             return [j['spec']['seed'] for j in batch_jobs(settings(**kw), '.')]
         self.assertEqual(seeds(), seeds())
@@ -140,7 +159,7 @@ class MusicTests(unittest.TestCase):
         def render(graph, **kw):
             return dummy.copy(), 48000
         with (patch('ace_audio.neural_audio.wait_for_engine'),
-              patch('ace_audio.engine.call', return_value=True),
+              patch('ace_audio.engine.call', return_value={'AssetForgeAceContinue':{'input':{'optional':{'instrumental_mix':{}}}}}),
               patch('ace_audio.neural_audio.render', side_effect=render) as mocked,
               patch('ace_audio.neural_audio.prepare_audio', return_value=dummy),
               patch('ace_audio.neural_audio.write_audio'),
@@ -150,10 +169,29 @@ class MusicTests(unittest.TestCase):
             spec = new_job(settings(ai=False, seed=41), '.')["spec"]
             result = ace_audio.sound(spec, None, lambda message: None)
             self.assertEqual(mocked.call_count, 2)
-            self.assertEqual(result['render_seed'], 42)
+            self.assertEqual(result['render_seed'], 41)
+            self.assertFalse(result['music_plan']['signal_retry']['used_alternative'])
+            self.assertNotEqual(*(call.args[0]['2']['inputs']['seed'] for call in mocked.call_args_list))
             mocked.reset_mock()
             ace_audio.sound(dict(spec, music_planner=False), None, lambda message: None)
             self.assertEqual(mocked.call_count, 1)
+
+    def test_tone_lock_outweighs_perfect_pulse_and_uses_another_route(self):
+        frozen = dict(stuck_tone=True, phase_issue=False, concentrated_pitches=True,
+                      static_tone=False, tone_lock=True, pulse_support_pct=100)
+        loose = dict(weak_pulse=True, pulse_support_pct=50)
+        self.assertTrue(ace_audio.performance_risk(dict(stuck_tone=True)))
+        self.assertTrue(ace_audio.performance_risk(dict(phrase_repeat_pct=86)))
+        self.assertGreater(ace_audio.take_risk(frozen),ace_audio.take_risk(loose))
+        spec = new_job(settings(seed=41),'.')['spec']
+        plan,_ = prepare()
+        retry = ace_audio.alternate_plan(plan,frozen)
+        self.assertIn('opening',plan)
+        self.assertNotIn('opening',retry)
+        graph = ace_audio.graph_for(spec,'instrumental',300,1,plan=retry)
+        self.assertFalse(graph['2']['inputs']['generate_audio_codes'])
+        self.assertEqual(graph['2']['inputs']['lyrics'],plan['lyrics'])
+        self.assertNotIn('17',graph)
 
 
 if __name__ == '__main__':

@@ -91,11 +91,13 @@ def gemma(prompt, instruction, schema, seed, *, context=3072, output_tokens=640,
     user = {'role':'user','content':prompt}
     if image is not None:
         import base64
-        preview = image.copy()
-        preview.thumbnail((600, 768))
-        buf = io.BytesIO()
-        preview.save(buf, format='PNG', compress_level=2)
-        user['images'] = [base64.b64encode(buf.getvalue()).decode('ascii')]
+        user['images'] = []
+        for source in image if isinstance(image,tuple) else (image,):
+            preview = source.copy()
+            preview.thumbnail((600, 768))
+            buf = io.BytesIO()
+            preview.save(buf, format='PNG', compress_level=2)
+            user['images'].append(base64.b64encode(buf.getvalue()).decode('ascii'))
     result = call(OLLAMA+'/api/chat', {
         'model': MODEL, 'stream': False, 'think': False, 'keep_alive': 0,
         'options': {'num_ctx': context, 'temperature': 0 if image is not None else .55,

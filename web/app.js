@@ -24,7 +24,7 @@ const esc=x=>String(x??'').replace(/[&<>"']/g,s=>({'&':'&amp;','<':'&lt;','>':'&
 const groups={image:['image','model','background','character','sprite','icon','effect','ui'],sfx:['attack','magic','explosion'],music:['music','theme','battle','boss']};
 const typeOf=k=>Object.keys(groups).find(m=>groups[m].includes(k));
 const examples={
- image:'은발의 성인 별빛 마법사 한 명, 머리부터 부츠까지 전신. 남색 코트와 금색 브로치, 초승달 지팡이. 일본 애니 게임 원화, 깔끔한 선과 셀 채색, 아이보리 배경.',
+ image:'은발의 성인 별빛 마법사 한 명, 머리부터 부츠까지 전신. 남색 코트와 금색 브로치, 초승달 지팡이. 섬세한 머릿결과 옷감, 새벽빛이 비치는 천문대.',
  model:'은색 단발머리와 청록색 눈, 남색 로브와 하늘색 목도리, 금색 장식, 초승달 지팡이와 뾰족한 모자를 쓴 SD 마법사',
  music:'High-speed Japanese arcade boss theme, 190 BPM, D minor, cascading acoustic piano runs, bright synth brass lead, melodic electric bass, tight acoustic drums. Alternate the brass melody with piano responses, then build to a full-band climax. Instrumental, seamless loop.',
  background:'해 질 녘 황금빛 구름 아래, 청록색 강이 굽이치는 계곡과 절벽 위의 고대 성. 멀리 보이는 산맥과 들꽃이 핀 언덕.',
@@ -79,7 +79,7 @@ let musicSettings={};
 let variation=1;
 const plannerOverride=()=>musicSettings.reference_mode!=='cover'&&song===!!musicSettings.lyrics&&
  val('prompt').trim()===musicSettings.prompt?musicSettings.music_planner:null;
-const directBgm=()=>!song&&!isCover()&&plannerOverride()==null;
+const autoBgm=()=>!song&&!isCover()&&plannerOverride()==null;
 function jobSettings(j){
  const s={...j.spec};
  if(!s.image_reference&&s.image_strength===.58)delete s.image_strength;
@@ -92,6 +92,7 @@ $('nextVariation').onclick=()=>{variation++;changed()};
 $('prevVariation').onclick=()=>{variation--;changed()};
 let reference=null,refMode='timbre',refStart=0,uploading=false,refVersion=0;
 let render3d=false, guideId='', guideVersion=0, guideBusy=false, guideStrength=null;
+let visualStyle='auto', imageSizes={};
 function attachGuide(id,strength=null){
  guideVersion++;
  guideId=id||'';
@@ -217,7 +218,7 @@ const planned=j=>j.meta.music_plan?.planner?'음악 기획':'직접 생성';
 const meterName=m=>m==='6'?'6/8':m+'/4';
 function count(n){
  qty=Math.max(1,Math.min(8,n));$('qty').textContent=qty;
- $('generateText').textContent=mode==='music'?'전체 곡 생성':mode==='image'?(val('kind')==='model'?'3D 모델 생성':render3d?'3D 렌더 생성':'이미지 생성'):'에셋 생성'
+ $('generateText').textContent=mode==='music'?'전체 곡 생성':mode==='image'?(val('kind')==='model'?'3D 모델 생성':val('kind')==='icon'?'스킬 아이콘 생성':render3d?'3D 렌더 생성':'이미지 생성'):'에셋 생성'
 }
 function changed(){
  const music=mode==='music';
@@ -234,16 +235,22 @@ function changed(){
   $('fitLyrics').textContent='한 행에 두 마디씩 여유 있게 · '+refTime(roomy)+'로 변경'
  }
  $('helper').textContent=$('ai').checked?'Gemma로 프롬프트 다듬기':'원문 사용 · 영어 권장';
- const img=mode==='image',mesh=img&&val('kind')==='model';
+ const img=mode==='image',mesh=img&&val('kind')==='model',skill=img&&val('kind')==='icon';
  show('imageHeader',img);show('typeRow',mode==='sfx');show('musicHeader',music);show('assetSize',!music);
  show('imageHint',img);
  show('imageReference',img);
  const renderMode=render3d||/3\s*d|입체 렌더|피규어|\b(PBR|clay render|low poly)\b/i.test(val('prompt'));
  show('autoReferenceLabel',img&&(mesh||renderMode)&&!guideId);
- const canExtend=img&&!!guideId&&!mesh&&!render3d;
+ const canExtend=img&&!!guideId&&!mesh&&!render3d&&!skill;
  const extend=canExtend&&$('extendOnly').checked;
+ show('visualStyle',img&&!mesh&&!extend&&!skill);
+ for(const b of $('visualStyle').querySelectorAll('[data-look]')){
+  b.setAttribute('aria-pressed',b.dataset.look===visualStyle);
+  if(b.dataset.look==='anime')b.textContent=renderMode?'애니 3D':'애니 원화';
+  if(b.dataset.look==='painted')b.textContent=renderMode?'반실사 3D':'반실사'
+ }
  show('extendOnlyLabel',canExtend);
- set('imageStrength',Math.round((guideStrength??(renderMode ? .40 : .58))*100));
+ set('imageStrength',Math.round((guideStrength??(renderMode ? .46 : .58))*100));
  show('imageStrengthLabel',!mesh&&!extend);
  $('alpha').disabled=extend;
  if(extend)$('alpha').checked=false;
@@ -251,18 +258,19 @@ function changed(){
  $('imagePercent').textContent=val('imageStrength')+'%';
  $('prompt').required=!(img&&guideId);
  show('modelOptions',mesh);
- $('imageHint').textContent=extend?'출력 크기를 선택하세요. 인물과 구도는 유지하고 부족한 방향으로 배경을 이어 그립니다.':
+ $('imageHint').textContent=skill?'한 칸에 들어갈 스킬 하나를 설명하세요. 자동 크기는 256 × 256입니다. 고급 설정에서 배경을 투명하게 만들 수 있어요.':
+  extend?'출력 크기를 선택하세요. 인물과 구도는 유지하고 부족한 방향으로 배경을 이어 그립니다.':
   mesh?'원화의 체형·의상·색을 참고해 사람형 부품을 조합한 정적 GLB입니다. 세부 형상은 단순화됩니다.':
   renderMode?'원화에 입체 재질과 조명을 적용한 이미지입니다. 회전하려면 모델 · GLB를 선택하세요.':
   '인물은 기본 정면 전신입니다. 원하는 화풍과 비율, 크기까지 적어 보세요. 예) 9:16, 1080×1920';
  for(const b of document.querySelectorAll('[data-output]')){
-  const on=b.dataset.output===(mesh?'model':render3d?'render':'image');
+  const on=b.dataset.output===(mesh?'model':skill?'icon':render3d?'render':'image');
   b.classList.toggle('active',on);b.setAttribute('aria-pressed',on)
  }
  for(const k of ['resolution','imageFields','stepsLabel'])show(k,img&&!mesh);
  show('musicReference',music);
  show('variationTools',music&&!isCover()&&plannerOverride()!==false);
- $('nextVariation').title=directBgm()?'악기와 편곡 지시를 유지하고 새 시드로 생성합니다':'전주 기획을 유지하고 이어지는 멜로디를 바꿉니다';
+ $('nextVariation').title='공통 편곡을 유지하고 이어지는 멜로디를 바꿉니다';
  $('variationLabel').textContent='변주 '+variation;
  $('prevVariation').disabled=variation<=1;
  $('nextVariation').disabled=variation>=2147483647;
@@ -271,7 +279,7 @@ function changed(){
  show('lyricsLabel',music&&song);show('loopLabel',music&&!song&&!isCover());
  show('sample',music&&(!isCover()||musicLength()>30));show('sampleNote',!$('sample').hidden);
  $('sampleNote').textContent=isCover()?'30초 시안은 원곡의 처음 30초를 편곡합니다.':
-  directBgm()?'악기와 리듬을 바탕으로 직접 연주합니다. 새 멜로디를 원하면 다음 변주를 선택하세요.':
+  autoBgm()?'배경음은 주선율과 곡 전개를 먼저 기획합니다. 다른 멜로디를 원하면 다음 변주를 선택하세요.':
   plannerOverride()!==false?'같은 프롬프트와 변주 번호로 기본 편곡을 유지합니다. 다른 멜로디를 원하면 다음 변주를 선택하세요.':
   '음악 기획을 끈 설정입니다. 같은 편곡에서도 시드에 따라 멜로디가 달라집니다.';
  show('writeLyrics',music&&song&&!val('lyrics').trim());
@@ -283,7 +291,7 @@ function changed(){
  });
  count(qty);
  if(img){
-  $('prompt').placeholder=extend?'이어 그릴 풍경을 적거나 비워 두세요.':guideId?'바꾸고 싶은 부분을 적거나 비워 두세요.':mesh?examples.model:'예) 은발 여성 기사의 전신, 청록색 갑옷과 흰 망토. 반실사 게임 일러스트, 차가운 아침빛.';
+  $('prompt').placeholder=skill?examples.icon:extend?'이어 그릴 풍경을 적거나 비워 두세요.':guideId?'바꾸고 싶은 부분을 적거나 비워 두세요.':mesh?examples.model:'예) 은발 여성 기사의 전신, 청록색 갑옷과 흰 망토. 차가운 아침빛.';
   $('helper').textContent=$('ai').checked?'로컬 Gemma로 구도·번역 확인':'원문 사용 · 영어 권장'
  }
  show('dimensions',img&&!mesh&&val('size')==='custom');
@@ -292,11 +300,12 @@ function changed(){
 function setup(kind,s={}){
  mode=typeOf(kind);
  const img=mode==='image',music=mode==='music';
- render3d=img&&!!s.render_3d;
+ render3d=img&&kind!=='icon'&&!!s.render_3d;
+ visualStyle=s.visual_style||'auto';imageSizes={};
  attachGuide(img?s.image_reference:'',s.image_strength);
  $('extendOnly').checked=!!s.extend_only;
  document.querySelectorAll('[data-mode]').forEach(b=>b.classList.toggle('active',b.dataset.mode===mode));
- $('kind').innerHTML=opts(groups[mode].map(k=>[k,state.kinds[k]]));set('kind',img&&kind!=='model'?'image':kind);
+ $('kind').innerHTML=opts(groups[mode].map(k=>[k,state.kinds[k]]));set('kind',img&&!['model','icon'].includes(kind)?'image':kind);
  show('soundLabel',!img);show('length',mode==='sfx');
  song=!!s.lyrics;
  musicSettings=music?s:{};
@@ -314,7 +323,7 @@ function setup(kind,s={}){
  $('imageRefine').checked=s.image_refine??true;
  $('autoReference').checked=s.auto_reference??true;
  if(img){
-  const choices=['768x1344','832x1216','1080x1920','1440x2560','2160x3840','1024x1024','2048x2048','1344x768','1280x720','1920x1080','2560x1440','3840x2160','512x512','256x256','128x128'];
+  const choices=['768x1344','832x1216','1080x1920','1440x2560','2160x3840','1024x1024','2048x2048','1344x768','1280x720','1920x1080','2560x1440','3840x2160','512x512','256x256','128x128','96x96','64x64','48x48','32x32'];
   $('size').innerHTML=opts([['auto','자동 · 프롬프트 우선'],...choices.map(v=>[v,v.replace('x',' × ')]),['custom','직접 입력']]);
   const chosen=s.width+'x'+s.height;
   set('size',!s.width&&!s.height?'auto':choices.includes(chosen)?chosen:'custom');set('width',s.width||1024);set('height',s.height||1024)
@@ -332,7 +341,8 @@ function spec(){
    if(!d.prompt)d.prompt=d.ai?'참고 이미지의 대상, 색상, 구도를 유지해 주세요.':'Preserve the subject, colors and composition of the reference image';
   }
   if(d.kind==='model')return {...d,ai:true};
-  if(guideId&&!render3d&&$('extendOnly').checked){
+  if(d.kind!=='icon')d.visual_style=visualStyle;
+  if(guideId&&!render3d&&d.kind!=='icon'&&$('extendOnly').checked){
    d.extend_only=true
   }
   if(guideId&&guideStrength!=null)d.image_strength=guideStrength;
@@ -353,7 +363,7 @@ function spec(){
    for(const k of ['bpm','keyscale','meter','structure','music_steps','music_cfg','music_temperature'])if(previous[k]!=null)d[k]=previous[k]
   }
   if(plannerOverride()!=null)d.music_planner=plannerOverride();
-  if(directBgm()&&(variation!==(previous.music_variation??1)||previous.prompt!==d.prompt||previous.lyrics))d.seed=null;
+  if(autoBgm()&&(variation!==(previous.music_variation??1)||previous.prompt!==d.prompt||previous.lyrics))d.seed=null;
  }else Object.assign(d,{duration:+val('duration'),sound:val('sound')});
  return d
 }
@@ -368,18 +378,22 @@ function musicResult(j){
  const pair=comparisonPair(),index=pair.indexOf(j);
  const other=index>=0?pair[1-index]:done().find(x=>x.id===j.variant_of||x.variant_of===j.id||
   (j.comparison&&x.comparison===j.comparison&&x.id!==j.id));
- const alternate=p.reference?.mode!=='cover'&&(q?.limited_highs||q?.concentrated_pitches||q?.static_tone||q?.phase_issue||q?.stuck_tone)?
+ const alternate=p.reference?.mode!=='cover'&&(q?.limited_highs||q?.concentrated_pitches||q?.static_tone||q?.phase_issue||q?.stuck_tone||q?.weak_pulse||q?.pulse_drift?.length||q?.tuning_drift?.length)?
   '<button class="secondary" data-action="alternate">같은 시드로 다른 편곡 생성</button>':'';
  const badges=[j.spec.lyrics?'노래':'배경음악','설정 '+p.bpm+' BPM'];
+ if(j.processed_from)badges.push('지속음 보정본');
  if(index>=0)badges.unshift(index===0?'버전 A':'버전 B');
  const switchText=index>=0?(index===0?'버전 B 듣기':'버전 A 듣기'):other?planned(other)+' 버전 듣기':'';
  if(j.spec.music_model==='ace_step_15')badges.push('빠른 시안');
  if(q?.crossfade_ms)badges.push('반복 재생');
  if(p.reference)badges.push(p.reference.mode==='cover'?'원곡 편곡':'음색 참고');
+ if(p.route==='planned_bgm')badges.push('연주 기획');
+ if(p.route==='recovery_bgm')badges.push('반복 감지 · 직접 합성');
  if(p.variation&&(p.planner||p.route==='direct_bgm'))badges.push('변주 '+p.variation);
  return '<div class="musicResult"><div class="line"><div class="tags">'+badges.map(v=>'<span>'+esc(v)+'</span>').join('')+
  '</div><button class="secondary" data-action="useReference">이 곡 참고</button>'+(other?'<button class="secondary" data-switch="'+other.id+'">'+switchText+' '+icon('right')+'</button>':alternate)+
- '</div>'+(q?.warnings?.length?'<small class="warning">'+esc(q.warnings.join(' · '))+'</small>':'')+'</div>'
+ '</div>'+(j.processed_from&&q?.tone_lock?'<small class="warning">보정 후에도 지속음이 남아 있습니다. 원곡의 연주 패턴은 그대로입니다.</small>':'')+
+ (q?.warnings?.length?'<small class="warning">'+esc(q.warnings.join(' · '))+'</small>':'')+'</div>'
 }
 function musicDetails(data){
  const p=data.details.music_plan,q=data.details.quality;
@@ -387,6 +401,13 @@ function musicDetails(data){
  const g=data.details.audio_workflow['5'].inputs;
  const guidance=data.details.audio_workflow['12']?.class_type==='AssetForgeAceAPG'?'APG ':'CFG ';
  const check=p.code_check,r=p.reference;
+ const timing=data.details.generation_seconds==null?'':'<h3>음악 생성 시간 · '+esc(data.details.generation_seconds)+'초</h3>'+
+   (p.timings||[]).map(({render_seconds,sampling:s},i)=>{
+     const detail=s?.reused?'이전 합성 결과 재사용':s?.seconds!=null?
+       '소리 합성 '+s.seconds+'초'+(s.fallback?' · 기본 방식으로 재시도':s.preparations?
+         ' · 고정 정보 계산 '+s.preparations+'회 · 묶음 처리 '+s.paired+'/'+g.steps+'단계':''):'';
+     return '<small>'+esc((i+1)+'차 렌더링 '+render_seconds+'초'+(detail?' · '+detail:''))+'</small>';
+   }).join('');
  const concept=p.concept_id&&p.arrangement==='gemma'?'<h3>공통 편곡 · '+esc(p.concept_id.slice(0,8))+'</h3><small>'+
    (p.concept_unsaved?'저장 실패':p.concept_reused?'저장한 편곡 사용':'새 편곡 저장')+(p.planner||p.route==='direct_bgm'?' · 변주 '+p.variation:'')+
    (p.opening?'<br>공통 전주 '+p.opening.codes/5+'초 · '+esc(p.opening.direction):'')+'</small>':'';
@@ -396,14 +417,20 @@ function musicDetails(data){
   (check.primary_local!=null?'<br>12초 구간 내 최대 유사도 '+check.primary_local+'% → '+check.alternative_local+'%':'')+
   '<br>'+(check.used_alternative?'두 번째':'첫 번째')+' 초안으로 합성했습니다.</small>':'';
  return '<h3>사용한 생성 설정</h3><p>'+esc([p.planner?'1.7B 음악 기획':'직접 생성',p.bpm+' BPM',p.keyscale,meterName(p.timesignature),g.steps+'단계',guidance+g.cfg].join(' · '))+
- '</p><small>연주 시드 '+data.details.render_seed+' · 모델 출력 '+p.render_seconds+'초'+(q?.crossfade_ms?' · 루프 연결 '+q.crossfade_ms+' ms':'')+'</small>'+concept+retry+source+
+ '</p><small>연주 시드 '+data.details.render_seed+' · 모델 출력 '+p.render_seconds+'초'+(q?.crossfade_ms?' · 루프 연결 '+q.crossfade_ms+' ms':'')+'</small>'+timing+concept+retry+source+
  '<h3>'+(p.section_cues?'구간별 편곡':'곡 구성')+(data.spec.lyrics?'과 가사':'')+'</h3><p>'+esc(p.lyrics)+'</p>'+
  (q?'<h3>저장 전 신호 검사</h3><small>저음 20~250 Hz '+q.low_pct+'% · 중음 500 Hz~4 kHz '+q.mid_pct+'%'+
  (q.air_pct!=null?'<br>고역 4~20 kHz '+q.high_pct+'% · 8~20 kHz '+q.air_pct+'%'+
  (q.before?.air_pct!=null?' (보정 전 '+q.before.air_pct+'%)':''):'')+
  '<br>전체 가청 대역에서 각 대역이 차지하는 에너지 비중입니다.</small>'+
  (q.stereo_correlation!=null?'<small>좌우 상관계수 '+q.stereo_correlation+' · 음수일 때 모노 재생에서 소리가 약해질 수 있습니다.</small>':'')+
- (p.signal_retry?'<small>첫 생성에서 지속음과 좌우 상쇄가 함께 감지되어 다른 시드로 한 번 더 생성했습니다.</small>':'')+
+ (p.lead_instrument?'<small>주선율 · '+esc(p.lead_instrument)+'</small>':'')+
+ (q.phrase_repeat_pct!=null?'<small>반복 구간의 최대 유사도 '+q.phrase_repeat_pct+'% · 음색과 리듬의 반복을 함께 추정합니다.</small>':'')+
+ (q.eq?.band_cuts?.length?'<small>지속음 완화 · '+esc(q.eq.band_cuts.map(x=>x.hz+' Hz (−'+x.cut_db+' dB)').join(' · '))+'</small>':'')+
+ (p.signal_retry?.issues?'<small>첫 연주에서 감지한 변화 · '+esc(p.signal_retry.issues.join(' · '))+'<br>'+
+   (p.signal_retry.alternative_failed?'두 번째 연주 생성 실패로 첫 연주를 저장했습니다.':p.signal_retry.used_alternative?'비교 후 두 번째 연주를 저장했습니다.':'비교 후 첫 연주를 유지했습니다.')+'</small>':
+  p.signal_retry?'<small>첫 생성에서 지속음과 좌우 상쇄가 함께 감지되어 다른 시드로 한 번 더 생성했습니다.</small>':'')+
+ (q.pulse_support_pct!=null?'<small>요청한 BPM 부근에서 박동이 뚜렷한 구간 '+q.pulse_support_pct+'% · 처음과 끝을 제외한 10초 단위 추정치</small>':'')+
  (q.eq?.edge_cut_db>0?'<small>3.5~7.5 kHz가 강하게 이어지는 구간을 최대 '+q.eq.edge_cut_db+' dB 낮췄습니다.</small>':'')+
  (q.eq?.treble_cut_db>0?'<small>잡음처럼 이어지는 고역을 최대 '+q.eq.treble_cut_db+' dB 낮췄습니다.</small>':'')+
  (q.eq?.presence_db>0?'<small>보컬이 더 잘 들리도록 중앙 중역을 최대 '+q.eq.presence_db+' dB 높였습니다.</small>':'')+
@@ -563,7 +590,17 @@ document.addEventListener('click',async e=>{
  const d=b.dataset,j=find(selected),close=()=>$('modal').close();
  try{
   if(d.tab)navigate(d.tab);
-  if(d.output){render3d=d.output==='render';set('kind',d.output==='model'?'model':'image');changed()}
+  if(d.look){visualStyle=d.look;changed()}
+  if(d.output){
+   const before=val('kind')==='icon'?'icon':'image',after=d.output==='icon'?'icon':'image';
+   if(before!==after){
+    imageSizes[before]=[val('size'),val('width'),val('height')];
+    const [size,w,h]=imageSizes[after]||['auto',after==='icon'?256:1024,after==='icon'?256:1024];
+    set('size',size);set('width',w);set('height',h);
+    if(Object.values(examples).includes(val('prompt')))set('prompt','')
+   }
+   render3d=d.output==='render';set('kind',d.output==='model'?'model':after);changed()
+  }
   if(d.song){song=d.song==='yes';changed()}
   if(d.refMode){
    if(d.refMode==='cover'&&reference.seconds<10)throw Error('원곡 편곡은 10초 이상인 음원에서 가능합니다.');
@@ -634,7 +671,8 @@ document.addEventListener('click',async e=>{
     const details=p?'<small>생성 '+p.native.join(' × ')+(p.refined?' → 세부 보정 '+p.refined.join(' × '):'')+
       (p.outpaint?' → '+(p.outpaint.axis==='x'?'좌우':'상하')+' 배경 확장':'')+(p.sharpened?' → 선명도 보정':'')+' → 저장 '+size(j)+'</small>'+
       '<small>'+(p.extend_only?'원화 고정':(p.full?'전신 · ':'')+p.attempts+'회 생성')+' · 최종 시드 '+data.details.render_seed+elapsed+
-      (p.brief_reused?' · 설명 재사용':'')+(p.denoise!=null?' · 원본 유지 '+Math.round(100*(1-p.denoise))+'%':'')+'</small>'+
+      (p.brief_reused?' · 설명 재사용':'')+(p.denoise!=null?' · 원본 유지 '+Math.round(100*(1-p.denoise))+'%':'')+
+      (p.frame?.includes('traits_only')?' · 원화 비교 대신 외형 설명으로 검사':'')+'</small>'+
       (p.memory_limited?'<small class="warning">그래픽 메모리에 맞춰 보정 해상도를 낮췄습니다.</small>':'')+
       guideInfo:j.spec.kind==='model'?'<small>재질과 입체 형상을 포함한 정적 GLB · '+size(j)+elapsed+'</small>'+guideInfo:'';
     dialog('생성 정보','<h3>'+esc(state.kinds[j.spec.kind])+' · '+j.created+'</h3><p>'+esc(j.spec.prompt)+'</p><small>시드 '+j.spec.seed+' · '+helper+(typeOf(j.spec.kind)==='image'?visualModel(j):audioModel(j))+'</small>'+details+caption+musicDetails(data)+'<small>'+esc(j.file)+'</small><button class="secondary" data-action="reveal">저장 폴더 열기</button>'+(j.meta.music_plan&&j.meta.music_plan.reference?.mode!=='cover'?'<button class="secondary" data-action="alternate">같은 시드로 다른 편곡 생성</button>':''));break}

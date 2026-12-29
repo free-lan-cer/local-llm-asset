@@ -81,6 +81,10 @@ def canvas(spec, brief, figure, full, subject, guide_size):
         w,h = map(int,pixels.groups())
         if not (16<=w<=4096 and 16<=h<=4096):
             raise ValueError('이미지 가로와 세로는 각각 16~4096px로 지정해 주세요.')
+    if spec['kind']=='icon' and not (w or h or ratio):
+        # Ignore inferred scene orientation. Keep small HUD icons sharp by
+        # composing at the square checkpoint resolution, then reducing once.
+        return (1024,1024),(256,256)
     aspect = brief.get('aspect','auto')
     if w and h:
         shape = w/h
@@ -109,7 +113,9 @@ def canvas(spec, brief, figure, full, subject, guide_size):
     # or pose of a full-body character. Only the final canvas takes that width.
     def nearest(ratio):
         return min(ASPECTS, key=lambda p:abs(math.log(p[0]/p[1]/ratio)))
-    if guide_size:
+    if spec['kind']=='icon':
+        native = nearest(shape)
+    elif guide_size:
         # Stay within a few pixels of the reference ratio to avoid encoding bars.
         ratio_in = max(.5,min(2,guide_size[0]/guide_size[1]))
         native = (round(128*math.sqrt(ratio_in))*8,round(128/math.sqrt(ratio_in))*8)
@@ -201,9 +207,13 @@ def make_plan(spec, brief, style='', warning='', *, guide_size=None):
               and not re.search(r'전투\s*포즈|역동|dynamic|combat pose|battle pose|action pose',source,re.I)))
              and not re.search(r'정면|front[- ](?:view|facing)|facing viewer',spec['negative'],re.I))
     medium = 'other'
+    profile = spec.get('visual_style','auto')
     realism = re.search(r'반실사|실사|수채화|유화|realism|realistic|watercolou?r|oil paint|no anime',source,re.I)
     anime_style = not realism and (ANIME.search(source) or (figure and len(names)==2)
                                    or (guide_size and brief.get('source_style')=='anime'))
+    reference_anime = bool(anime_style)
+    if profile!='auto':
+        anime_style = profile=='anime'
     if spec.get('render_3d') or RENDER.search(source):
         medium = 'render'
     elif re.search(r'픽셀|도트|pixel art',source,re.I) or kind=='sprite':
@@ -211,7 +221,7 @@ def make_plan(spec, brief, style='', warning='', *, guide_size=None):
     elif anime_style:
         medium = 'anime'
     anime = medium=='anime'
-    base_first = medium=='render' and figure and anime_style and not guide_size
+    base_first = medium=='render' and figure and (reference_anime or anime_style) and not guide_size
     if (anime or base_first) and not (engine.RUN/'ComfyUI'/'models'/'checkpoints'/engine.ANIME_CHECKPOINT).is_file():
         warning = 'Animagine이 없어 SDXL 기본 모델로 생성했습니다.'
         anime = base_first = False
@@ -220,6 +230,8 @@ def make_plan(spec, brief, style='', warning='', *, guide_size=None):
     translated = bool(brief and re.search(r'[가-힣ぁ-ヿ一-鿿]',text))
     description = brief['description'] if translated else (framing if bust else text)
     description = PIXELS.sub('',RATIO.sub('',description))
+    if profile in ('painted','realistic'):
+        description,style = (DRAWN_STYLE.sub('',s) for s in (description,style))
     head, tail = [], []
     traits = ''
     avoid = [spec['negative']]
@@ -281,17 +293,38 @@ def make_plan(spec, brief, style='', warning='', *, guide_size=None):
                 description = re.sub(r'(?:\bfrom\s+)?'+re.escape(name), '',description,flags=re.I)
         description, style = (DRAWN_STYLE.sub('',s) for s in (description,style))
         head = [DRAWN_STYLE.sub('',s) for s in head]
-        head[:0] = ['(sculpted 3D game character, high-end CGI render:1.32)' if figure else
-                    '(photorealistic 3D CGI render:1.3)',
-                    'physically based materials, directional key light, ambient occlusion, rim light']
+        mode = {'anime':'stylized','painted':'cinematic','realistic':'realistic'}.get(
+            profile, 'stylized' if anime_style else 'realistic' if realism else 'cinematic')
+        medium_tag = {
+            'stylized':'(stylized high fidelity Japanese 3D game character:1.3), sculpted stylized features, expressive large irises, soft facial gradients, sculpted hair strands',
+            'realistic':'(lifelike 3D character render:1.3), realistic facial planes, natural skin texture',
+            'cinematic':'(semi-realistic cinematic 3D game character render:1.3), subtle skin translucency, detailed irises, realistic fabric and hair, stylized facial proportions',
+        }[mode] if figure else '(high fidelity 3D CGI render:1.3)'
+        head[:0] = [medium_tag,'physically based materials, directional key light, ambient occlusion, rim light']
         if figure:
-            head.insert(2,'sculpted facial planes, glossy eyes, layered hair, textured fabric folds')
+            tail.append('individual hair locks, woven fabric, sculpted folds')
+            if mode=='stylized':
+                avoid.append('photographic human face, skin pores, live action, realistic aging')
+            if not re.search(r'피규어|인형|로우폴리|toy|doll|figurine|low[- ]poly',source,re.I):
+                avoid.append('plastic doll, toy figurine, faceted low poly mesh, mannequin, wax skin')
         tail.append('ray traced reflections, soft self-shadowing, depth, subtle surface roughness')
         avoid.append('2D illustration, anime drawing, flat shading, cel shading, ink outlines, line art, painting, sketch')
         if re.search(r'단색|무지 배경|스튜디오 배경|solid background|plain background',source,re.I):
             avoid.append('outdoors, landscape, scenery, buildings')
     elif medium=='pixel':
         head.append('pixel art, crisp pixel clusters')
+    elif profile=='painted':
+        head[:0] = ['semi-realistic fantasy game key art, painterly edges, nuanced values, layered color, rich material detail']
+        avoid.append('flat cel shading, outlines, low poly, plastic skin, cartoon screenshot')
+    elif profile=='realistic':
+        head[:0] = ['cinematic photography, realistic proportions, natural materials, subtle light falloff']
+        avoid.append('anime, cel shading, flat illustration, doll, plastic skin')
+    elif anime and (figure or profile=='anime'):
+        if not re.search(r'셀\s*(?:채색|셰이딩)|cel[- ]shad|flat color|단색 채색|레트로|retro',source,re.I):
+            head.insert(len(names),'modern anime key visual, delicate tapered linework, layered colors, soft reflected light')
+        avoid.append('low poly, 3D screenshot, rough unfinished sketch')
+    elif figure and not realism and not style and not re.search(r'화풍|화법|style|paint|sketch|comic|삽화|스케치|드로잉',text,re.I):
+        head.append('detailed fantasy character illustration, delicate edges, rich color gradients, natural proportions')
     if spec['alpha']:
         tail.append('pure black background' if subject=='effect' else 'isolated, plain white background, no cast shadow')
     if anime:
@@ -299,18 +332,23 @@ def make_plan(spec, brief, style='', warning='', *, guide_size=None):
         tail.append(quality)
         avoid.append(anime_avoid)
     if kind=='icon':
-        head.append('single game icon, centered')
+        head[:0] = ['(single RPG skill icon:1.25), centered emblem, one large readable silhouette',
+                    'bold contrast, clear shape at small scale, clean edges, space around the motif']
+        avoid.append('icon sheet, grid, multiple icons, character sheet, interface screenshot, numbers, typography, captions')
+        if not re.search(r'프레임|테두리|액자|frame|border',text,re.I):
+            avoid.append('decorative frame, button bezel')
     elif kind=='sprite':
         head.append('single game sprite, centered')
     positive = join([*head,description,style,*tail])
     return dict(subject=subject, full=full, front=front, medium=medium, native=native, translated=translated,
+                visual_style=profile,
                 scenery=brief.get('scenery',''),
                 output=output,base=base,reference=spec.get('image_reference',''),traits=traits,
                 checkpoint=engine.ANIME_CHECKPOINT if anime else engine.CHECKPOINT,
                 prompt=positive, negative=', '.join(filter(None,avoid)), warning=warning)
 
 
-def check_frame(image, traits='', render_3d=False):
+def check_frame(image, traits='', render_3d=False, guide=None):
     prompt = ('Look carefully at the bottom of this picture. Briefly identify what parts of the person '
               'are visible from head down. Describe what is at the bottom edge. Are shoes or feet actually '
               'shown? Is the entire top of the head visible? Use false if a part is outside the picture. '
@@ -323,13 +361,25 @@ def check_frame(image, traits='', render_3d=False):
                    'and flat inked shading, volumetric for a 3D sculpt with dimensional materials and '
                    'self-shadows. Stylized proportions alone do not mean flat. Otherwise use unclear.')
         fields['medium'] = dict(type='string',enum=['flat','volumetric','unclear'])
-    if traits:
+    if guide is not None:
+        prompt = ('The first image is the original design. Evaluate ONLY the second image for framing and '
+                  'rendering. Compare its face shape, eye color, hair silhouette, body proportions, costume '
+                  'and accessories with the first image. A change of medium or lighting is expected. '
+                  'Honor the requested changes in the feature list. ')+prompt
+    if traits or guide is not None:
         prompt += (' Compare visible hair, costume and major accessories to these requested features. '
                    'Choose conflict only for a clear contradiction. Ignore tiny details, lighting, '
                    'occlusion and uncertain traits. Requested features: '+traits)
         fields['appearance'] = dict(type='string',enum=['consistent','conflict','unclear'])
-    result = engine.gemma(prompt, '', dict(type='object',properties=fields,required=list(fields)),
-                          0, image=image, context=4096, output_tokens=256)
+    try:
+        result = engine.gemma(prompt, '', dict(type='object',properties=fields,required=list(fields)),
+                              0, image=(guide,image) if guide is not None else image,
+                              context=6144 if guide is not None else 4096, output_tokens=300)
+    except RuntimeError as exc:
+        # Some local vision backends accept a single picture per request.
+        if guide is None or not re.search(r'one image|single image|multiple images|image limit|only.*image',str(exc),re.I):
+            raise
+        return check_frame(image,traits,render_3d)+['traits_only']
     frame = ['visible' if result[k] else 'cut' for k in ('head_visible','feet_visible')]
     return frame+[result['orientation'],result.get('appearance','unchecked')]+([result['medium']] if render_3d else [])
 
@@ -348,18 +398,18 @@ def render(spec, plan, update, guide=None):
     guided = guide is not None
     is_render = plan['medium']=='render'
     strength = spec.get('image_strength')
-    denoise = round(1-strength,3) if strength is not None else (.60 if is_render else .42)
+    denoise = round(1-strength,3) if strength is not None else (.54 if is_render else .42)
     traits = plan.get('traits','')
     retry_crop = retry_front = retry_traits = retry_flat = False
     for attempt in range(2):
         prompt = plan['prompt']
-        if retry_crop and not guided:
+        if retry_crop:
             prompt = '(zoomed out:1.35), full length figure occupying two thirds of the canvas, ' + prompt
-            if w/h<.73:
+            if not guided and w/h<.73:
                 w,h = 768,1344
         if retry_front:
             prompt = '(straight-on view:1.35), face forward, shoulders square to camera, ' + prompt
-        if retry_traits:
+        if retry_traits and traits:
             prompt = traits+', '+prompt
         if retry_flat:
             prompt = '(ray traced 3D sculpture:1.35), pronounced cast shadows, realistic surface reflections, '+prompt
@@ -379,7 +429,7 @@ def render(spec, plan, update, guide=None):
         if spec['ai'] and plan['subject']=='character' and (plan['full'] or traits or is_render):
             update('Gemma · 인물 구도와 외형 확인')
             try:
-                frame = check_frame(image,traits,is_render)
+                frame = check_frame(image,traits,is_render,guide if is_render else None)
             except LOCAL_ERRORS:
                 plan['warning'] = '인물 구도와 외형을 자동 확인하지 못했습니다.'
         retry_crop = plan['full'] and 'cut' in frame
@@ -392,10 +442,10 @@ def render(spec, plan, update, guide=None):
                  'consistent' in frame, 'front' in frame if plan.get('front') else False)
         if best is None or score > best[0]:
             best = score,image,graph,frame,(w,h)
-        if not (retry_traits or retry_flat or (not guided and (retry_crop or retry_front))):
+        if not (retry_traits or retry_flat or ((is_render or not guided) and (retry_crop or retry_front))):
             break
         if guided and strength is None:
-            denoise = .69 if retry_flat else (.50 if is_render else .30)
+            denoise = .64 if retry_flat else (.44 if is_render else .30)
     _,image,graph,frame,native = best
     plan.update(frame=frame, attempts=attempt+1+(plan['base']['attempts'] if plan.get('base') else 0),
                 prompt=graph['2']['inputs']['text_g'],native=native)

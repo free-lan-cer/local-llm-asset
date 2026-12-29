@@ -7,7 +7,7 @@ from urllib.error import URLError
 
 import engine
 from music_plan import (BPM, EUROBEAT, FILTERED, INSTRUMENTS, ROOTS, SECTION, TWO_STEP, VINTAGE_MIDI,
-                        concept_request, render_caption, rhythmic_track, steady_texture, wants_eurobeat)
+                        concept_request, flexible_pulse, render_caption, rhythmic_track, steady_texture, wants_eurobeat)
 
 
 VOCAL = re.compile(
@@ -58,12 +58,15 @@ For sparse music vary texture subtly, without forcing a beat or new instruments.
 def instrumental_caption(text):
     """Remove conflicting vocal requests when the user selects background music."""
     text = re.sub(r'\b(?:ending|opening) song\b', lambda m: m[0].split()[0] + ' theme', text, flags=re.I)
+    text = re.sub(r'\bvocaloid[- ](?:inspired|style)\s*', 'synth-driven ', text,flags=re.I)
+    text = re.sub(r'\b(?:clear |precise )?syllabic (?:articulation|delivery)\b','precise note attacks',text,flags=re.I)
+    text = re.sub(r'\b(?:beneath|under|behind) (?:the )?(?:lead )?vocals?\b','under the lead melody',text,flags=re.I)
     if not VOCAL.search(text):
         return text
     # Keep genre blends when a song brief is reused in instrumental mode.
     text = re.sub(r'\bvocal\s+(?=euro[ -]?beat|trance|house|j-?pop|dance|pop|jazz|rock)', '', text, flags=re.I)
     # Rhythm and breathing space belong to the melody even without a singer.
-    text = re.sub(r'\bvocal\s+(?=hooks?\b|phrasing\b|rhythms?\b)', 'lead ', text, flags=re.I)
+    text = re.sub(r'\bvocal\s+(?=hooks?\b|phrasing\b|rhythms?\b|verses?\b|melod\w+\b|lines?\b)', 'lead ', text, flags=re.I)
     parts = re.split(r'[,;\n。、]+|(?<=[.!?])\s+', text)
     kept = []
     for part in parts:
@@ -83,6 +86,8 @@ def melody_players(text):
     """Order named players by lead role, then by first mention."""
     choices = []
     instruments = {'electric piano': r'\b(?:electric piano|rhodes)\b|일렉(?:트릭)?\s*피아노',
+                   'shamisen':r'\bshamisen\b|샤미센|三味線','saxophone':r'\bsax(?:ophone)?\b|색소폰',
+                   'cello':r'\bcellos?\b|첼로','clarinet':r'\bclarinet\b|클라리넷',
                    **INSTRUMENTS, 'guitar': r'\bguitars?\b|기타'}
     matched = []
     for name, pattern in instruments.items():
@@ -125,6 +130,10 @@ def concept_instructions(text, cover):
     if rhythmic_track(text):
         instructions.append('Anchor the beat. Specify which notes anticipate the beat and which leave a gap. '
                             'Preserve each genre in a fusion, including its distinctive accents.')
+        if not flexible_pulse(text):
+            instructions.append('Keep the same underlying pulse through transitions. Increase intensity by '
+                                'subdivision or dynamics. Preserve the lead timbre and make the returning '
+                                'theme recognizable. Return is a second verse, not the finale.')
         if wants_eurobeat(text) and not cover:
             instructions.append('Contrast sections by changing lead and register over the driving pulse. '
                                 'Give the named players distinct turns. Break is a short reply to the hook. '
@@ -268,7 +277,7 @@ def instrumental_form(count, loop, text, meter, seed):
             (2, *ending),
         ]
         return [(tag, change) for minimum, tag, change in form if minimum <= count]
-    accents = ('displaced accents', 'wide hook, offbeat replies', 'shift the inner pulse')
+    accents = ('short motif over the groove', 'rising hook with a cadence', 'answer in a different register')
     if re.search(r'\bfunk\b|펑크|ファンク', text, re.I):
         accents = ('sixteenth-note ghost accents', 'short stabs in the gaps', 'anticipate the downbeat')
     elif re.search(r'\btrance\b|트랜스|トランス', text, re.I):
@@ -277,9 +286,9 @@ def instrumental_form(count, loop, text, meter, seed):
         accents = ('galloping octave pulse', 'syncopated riff and replies', 'pickup before each downbeat')
     # Contrast varies between concepts, never between performances of one concept.
     contrast = [
-        ('thin texture, leave rests', 'new harmony, longer phrases', 'full pulse, reharmonized hook'),
-        ('offbeat chords alone', 'lead trades phrases with backing', 'wide hook over moving counterline'),
-        ('strip back to the pulse', 'rising sequence, staggered entries', 'hook in octaves, new ending'),
+        ('short answer over the groove', 'contrasting melodic contour', 'main theme with a new ending'),
+        ('lighter backing', 'lead trades phrases with backing', 'main hook over a counterline'),
+        ('pulse under short replies', 'rising sequence', 'main hook in octaves'),
     ][seed % 3]
     # Keep the arc intact on shorter requests. Each entry's first number is
     # the minimum number of sections needed to include that transition.
@@ -290,12 +299,10 @@ def instrumental_form(count, loop, text, meter, seed):
         (3, 'Chorus', accents[1]),
         (6, 'Break', contrast[0]),
         (9, 'Verse', accents[2]),
-        (12, 'Solo', 'staccato against legato'),
         (10, 'Chorus', 'hook with counterline'),
         (11, 'Bridge', contrast[1]),
-        (13, 'Breakdown', 'half-time accents'),
-        (7, 'Build', 'syncopated pickup, brief stop'),
-        (14, 'Solo', 'trade short phrases'),
+        (7, 'Solo', 'trade short phrases over the groove'),
+        (8, 'Build', 'pickup into returning theme'),
         (4, 'Final Chorus', contrast[2]),
         (2, *ending),
     ]
@@ -486,15 +493,51 @@ def arrange(spec, plan, update):
     text = spec['prompt']
     base = text if song else instrumental_caption(text)
     if not spec.get('ai'):
-        return render_caption(base or 'Instrumental music')
+        return plain_caption(spec,plan,base)
     try:
         score = shared_score(spec, plan, update)
     except (ValueError, TypeError, KeyError, AttributeError, RuntimeError, URLError, TimeoutError) as exc:
         if re.search(r'[가-힣ぁ-ヿ一-鿿]', text):
             raise RuntimeError('Gemma 음악 설명 번역과 편곡에 실패했습니다. Ollama 연결을 확인하세요.') from exc
         plan['arrangement'] = 'fallback'
-        return render_caption(base or 'Instrumental music')
+        return plain_caption(spec,plan,base)
     return apply_score(spec, plan, score)
+
+
+def plain_caption(spec, plan, base):
+    caption = render_caption(base or 'Instrumental music')
+    if plan['route']!='planned_bgm':
+        return caption
+    return instrumental_direction(spec,plan,caption,melody_players(base))
+
+
+def instrumental_direction(spec, plan, caption, players):
+    """Give an instrumental its own melodic foreground, separate from mix instructions."""
+    text = spec['prompt']
+    manual = spec.get('structure') or any(s.strip().casefold()!='instrumental' for s in SECTION.findall(text))
+    if manual:
+        return caption
+    melodic = not re.search(r'\b(?:percussion only|drums only|no melody|no lead|atonal|rhythm only)\b|'
+                             r'타악기만|드럼만|무조성|멜로디\s*없이',text,re.I)
+    lines = []
+    if melodic:
+        lead = players[0] if players else 'the main instrument'
+        plan['lead_instrument'] = lead
+        # Keep vocal-like phrasing without providing dummy syllables to either encoder.
+        if 'carries the main melody' not in caption and len(players)<2:
+            lines.append(f'{lead} carries the main melody.')
+        if len(players)>1:
+            lines.append(f'{players[1]} answers between phrases and takes a contrasting passage before the final theme.')
+        lines.append('Develop the melody across phrases, changing register and cadence, with space between attacks.')
+    if not flexible_pulse(text) and (rhythmic_track(text) or plan['bpm_source'] in ('prompt','manual')):
+        lines.append('Keep a continuous underlying pulse through fills and transitions.')
+    if not caption.lower().startswith('instrumental'):
+        caption = 'Instrumental. '+caption
+    caption = ' '.join([caption.rstrip(' .')+'.',*lines])
+    plan['instrumental_mix'] = caption + (
+        ' Articulated notes with natural decay, clear separation between melody and accompaniment.'
+        if melodic else 'Defined transients, consistent space between layers.')
+    return caption
 
 
 def apply_score(spec, plan, score):
@@ -531,10 +574,27 @@ def apply_score(spec, plan, score):
     if 'concept_id' in plan and not manual:
         duet = eurobeat_duet(text, plan['timesignature'], players)
         cues = {k: backing_cue(score['cues'][k], lead) for k in ROLES}
+        if plan['route']=='planned_bgm' and not re.search(
+                r'\b(?:sustained?|held notes?|pedal (?:tone|point)|drone|ostinato)\b|지속음|오스티나토',text,re.I):
+            # Cached introductions can prescribe an unrequested high held note.
+            # Do not lock the same LM prefix into every attempt in that case.
+            if re.search(r'\b(?:sustained|held|droning)\b',cues['intro'],re.I):
+                cues['intro'] = re.sub(r'\b(?:high,\s*)?(?:sustained|held|droning)\b',
+                                       'short phrases with a clear release',cues['intro'],flags=re.I)
+                plan['fresh_opening'] = True
+        if plan['route']=='planned_bgm' and players:
+            # Older shared scores sometimes placed final cadences in verse two.
+            if re.search(r'\b(?:final|climax|triumphant ending)\b',cues['return'],re.I):
+                cues['return'] = f'{lead} restates the opening phrase'
+            if not cues['chorus'] or re.search(r'\b(?:chords?|accompaniment|drums?|backing)\b',cues['chorus'],re.I):
+                cues['chorus'] = f'{lead} states the main hook'
+            if len(players)>1 and re.search(r'\b(?:battle|duet|trading|call.and.response)\b|주고받|응답|대결',text,re.I):
+                cues['solo'] = f'{lead} and {players[1]} exchange phrases'
         if duet:
             cues.update(duet)
             plan['lead_pair'] = players[:2]
-        common_opening(spec, plan, cues, instrumental, song)
+        if not plan.get('fresh_opening'):
+            common_opening(spec, plan, cues, instrumental, song)
         if song:
             cues = {k: short_direction(score['cues'][k], song=True) for k in ROLES}
             if duet:
@@ -544,6 +604,8 @@ def apply_score(spec, plan, score):
                             final=f'voice up front, {lead} and {players[1]} echo the last line')
         apply_sections(plan, text, cues, song, duet)
     if not song:
+        if plan['route']=='planned_bgm':
+            return instrumental_direction(spec,plan,instrumental,players)
         return instrumental
     if original and VOCAL.search(text):
         return render_caption(BPM.sub('', text).replace(', ,', ',').strip(' ,.')).rstrip(' .') + f". {plan['bpm']} BPM."
