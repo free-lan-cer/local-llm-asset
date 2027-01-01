@@ -60,6 +60,7 @@ def instrumental_caption(text):
     text = re.sub(r'\b(?:ending|opening) song\b', lambda m: m[0].split()[0] + ' theme', text, flags=re.I)
     text = re.sub(r'\bvocaloid[- ](?:inspired|style)\s*', 'synth-driven ', text,flags=re.I)
     text = re.sub(r'\b(?:clear |precise )?syllabic (?:articulation|delivery)\b','precise note attacks',text,flags=re.I)
+    text = re.sub(r'\bsyllabic (?:verses?|phrasing)\b','short articulated melodic phrases',text,flags=re.I)
     text = re.sub(r'\b(?:beneath|under|behind) (?:the )?(?:lead )?vocals?\b','under the lead melody',text,flags=re.I)
     if not VOCAL.search(text):
         return text
@@ -82,13 +83,15 @@ def instrumental_caption(text):
     return ', '.join(s.strip(' .') for s in kept if s.strip(' .'))
 
 
-def melody_players(text):
+def melody_players(text, *, instrumental=False):
     """Order named players by lead role, then by first mention."""
     choices = []
     instruments = {'electric piano': r'\b(?:electric piano|rhodes)\b|일렉(?:트릭)?\s*피아노',
                    'shamisen':r'\bshamisen\b|샤미센|三味線','saxophone':r'\bsax(?:ophone)?\b|색소폰',
                    'cello':r'\bcellos?\b|첼로','clarinet':r'\bclarinet\b|클라리넷',
                    **INSTRUMENTS, 'guitar': r'\bguitars?\b|기타'}
+    if instrumental:
+        instruments['synth lead'] = r'\bsynth(?:esizer)? (?:lead|motif|hook|melody)\b|신스\s*(?:리드|주제)'
     matched = []
     for name, pattern in instruments.items():
         for match in re.finditer(pattern, text, re.I):
@@ -102,7 +105,14 @@ def melody_players(text):
                 continue
             lead = re.search(r'\b(?:lead|solo|main)\s*$', before, re.I) or re.match(
                 r'\s*(?:lead\b|solo\b|plays the melody|리드|주선율)', after, re.I)
-            choices.append((not lead, match.start(), name))
+            priority = 0 if lead else 1
+            if instrumental:
+                # A featured guitar solo does not make guitar the lead of the entire track.
+                if lead and re.search(r'\bsolo\b',lead[0],re.I):
+                    priority = 2
+                if not lead and re.match(r'\s*(?:counter[- ]?melod|accompaniment|backing|pads?\b|반주|대선율)',after,re.I):
+                    priority = 3
+            choices.append((priority, match.start(), name))
     return list(dict.fromkeys(name for _, _, name in sorted(choices)))
 
 
@@ -443,9 +453,11 @@ def apply_sections(plan, text, cues, song, duet=None):
         role = section_role(label, take)
         if index in breaks:
             role = 'solo' if index == solo_index else 'break'
-        if duet and role=='chorus' and take:
+        if 'reprise' in cues and role=='chorus' and take:
             role = 'reprise'
         detail = cues.get(role, '')
+        if plan['route']=='planned_bgm' and take and role=='build' and 'reprise' in cues:
+            detail = 'staggered entries into the final melody'
         if role=='turnaround':
             detail = 'return to opening texture'
         change = '' if index in breaks else part.get('phrasing', '')
@@ -508,7 +520,23 @@ def plain_caption(spec, plan, base):
     caption = render_caption(base or 'Instrumental music')
     if plan['route']!='planned_bgm':
         return caption
-    return instrumental_direction(spec,plan,caption,melody_players(base))
+    return instrumental_direction(spec,plan,caption,melody_players(base,instrumental=True))
+
+
+def groove_direction(text,plan):
+    """Clarify timing only for requested styles with a regular metre."""
+    if plan['timesignature']!='4' or flexible_pulse(text) or not rhythmic_track(text):
+        return ''
+    if re.search(r'\b(?:straight eighths?|straight feel|no swing|four.on.the.floor|no bass|no backbeat)\b|'
+                 r'정박|스윙 없이|베이스 없이',text,re.I) or TWO_STEP.search(text) or wants_eurobeat(text):
+        return ''
+    if re.search(r'\b(?:electro[ -]?swing|swing jazz|swung eighths?)\b|일렉트로\s*스윙',text,re.I):
+        return 'Swung eighths, syncopated pickups and rests against the backbeat.'
+    if re.search(r'\b(?:jazz[ -]?(?:rock|fusion)|fusion drums)\b|재즈\s*(?:록|퓨전)',text,re.I):
+        return 'Interlocking sixteenth-note accents, ghost notes and offbeat replies across the bar line.'
+    if re.search(r'\b(?:j[ -]?rock|anime rock|pop rock)\b|제이록|팝록',text,re.I):
+        return 'Snare backbeat on two and four, anticipated melodic entries and changing syncopated fills.'
+    return ''
 
 
 def instrumental_direction(spec, plan, caption, players):
@@ -524,13 +552,13 @@ def instrumental_direction(spec, plan, caption, players):
         lead = players[0] if players else 'the main instrument'
         plan['lead_instrument'] = lead
         # Keep vocal-like phrasing without providing dummy syllables to either encoder.
-        if 'carries the main melody' not in caption and len(players)<2:
+        if 'carries the main melody' not in caption:
             lines.append(f'{lead} carries the main melody.')
         if len(players)>1:
-            lines.append(f'{players[1]} answers between phrases and takes a contrasting passage before the final theme.')
-        lines.append('Develop the melody across phrases, changing register and cadence, with space between attacks.')
+            lines.append(f'Between phrases, let {players[1]} answer and take a contrasting passage before the final theme.')
+        lines.append('Alternate brief pickups with longer melodic arcs. Vary the cadence and harmony on the return.')
     if not flexible_pulse(text) and (rhythmic_track(text) or plan['bpm_source'] in ('prompt','manual')):
-        lines.append('Keep a continuous underlying pulse through fills and transitions.')
+        lines.append(groove_direction(text,plan) or 'Keep a continuous underlying pulse through fills and transitions.')
     if not caption.lower().startswith('instrumental'):
         caption = 'Instrumental. '+caption
     caption = ' '.join([caption.rstrip(' .')+'.',*lines])
@@ -550,7 +578,8 @@ def apply_score(spec, plan, score):
                 and not SECTION.search(text) and 'concept_id' in plan)
     if original:
         caption = instrumental_caption(text) or caption
-    players = melody_players(text if original else text + ', ' + caption)
+    players = melody_players(text if original else text + ', ' + caption,
+                             instrumental=plan['route']=='planned_bgm')
     lead = players[0] if players else 'instrumental lead'
     if original:
         caption = render_caption(BPM.sub('', caption).replace(', ,', ',').strip(' ,.')).rstrip(' .')
@@ -588,8 +617,11 @@ def apply_score(spec, plan, score):
                 cues['return'] = f'{lead} restates the opening phrase'
             if not cues['chorus'] or re.search(r'\b(?:chords?|accompaniment|drums?|backing)\b',cues['chorus'],re.I):
                 cues['chorus'] = f'{lead} states the main hook'
-            if len(players)>1 and re.search(r'\b(?:battle|duet|trading|call.and.response)\b|주고받|응답|대결',text,re.I):
-                cues['solo'] = f'{lead} and {players[1]} exchange phrases'
+            reply = players[1] if len(players)>1 else lead
+            cues['reprise'] = f'varied {reply} theme, delayed entry and a new cadence'
+            if len(players)>1 and not cues['solo'] and re.search(
+                    r'\b(?:battle|duet|trading|call.and.response)\b|주고받|응답|대결',text,re.I):
+                cues['solo'] = f'{lead} and {reply} exchange phrases'
         if duet:
             cues.update(duet)
             plan['lead_pair'] = players[:2]

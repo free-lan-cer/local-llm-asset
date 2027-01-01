@@ -65,7 +65,8 @@ def rhythmic_track(text):
         return False
     return wants_eurobeat(text) or bool(TWO_STEP.search(text)) or bool(re.search(
         r'\b(?:dance|funk|trance|house|techno|disco|drum and bass|edm|groov\w*|syncopat\w*|'
-        r'breakbeat|rhythmic\w*|offbeat|four.on.the.floor|driving drums|rock|j-?pop|metal|fusion drums)\b|탄막|댄스|리드미컬|리듬감|'
+        r'breakbeat|rhythmic\w*|offbeat|four.on.the.floor|driving drums|rock|j-?pop|metal|fusion drums|'
+        r'electro[ -]?swing|swing jazz|jazz[ -]?fusion)\b|일렉트로\s*스윙|재즈\s*(?:록|퓨전)|탄막|댄스|리드미컬|리듬감|'
         r'그루브|싱코페이션|당김음|트랜스|ダンス|グルーヴ', text, re.I))
 
 

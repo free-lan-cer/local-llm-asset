@@ -160,17 +160,10 @@ class AceContinue:
         options = dict(settings, timesignature=int(timesignature), generate_audio_codes=True)
         tokens = clip.tokenize(tags, **options)
         if mix_tags:
-            # The semantic planner gets full playing directions. Keep an ordered,
-            # non-sung section map for synthesis instead of one static token.
-            mix_options = options
-            if instrumental_mix:
-                sections = re.findall(r'\[([^\]\n]+)\]',options['lyrics'])
-                labels = [re.split(r'\s+-\s+',tag,maxsplit=1)[0].strip() for tag in sections]
-                mix_options = dict(options,lyrics='\n\n'.join('['+tag+']' for tag in labels) or '[Instrumental]')
-            mix = clip.tokenize(mix_tags, **mix_options)
+            # Change only the mix caption. Both encoders need the distinct
+            # playing directions for each instrumental section and reprise.
+            mix = clip.tokenize(mix_tags, **options)
             tokens["qwen3_06b"] = mix["qwen3_06b"]
-            if instrumental_mix:
-                tokens["lyrics"] = mix["lyrics"]
         if opening is None:
             return (clip.encode_from_tokens_scheduled(tokens),)
 
@@ -394,23 +387,45 @@ class AceProjectedGuidance:
         return (patched,)
 
 
-def plan_repetition(conditioning):
+def phrase_similarity(x):
+    """Weakest of two consecutive matches, for three adjacent 4.2–16 s phrases."""
+    best = 0.
+    for lag in range(21,min(80,len(x)//3)+1):
+        # Each row contains one phrase. Center each coordinate to ignore
+        # a consistent instrumental colour shared by different melodies.
+        windows = np.lib.stride_tricks.sliding_window_view(x,lag,axis=0)
+        step = max(1,lag//8)
+        starts = np.arange(0,len(x)-3*lag+1,step)
+        a,b,c = (windows[starts+offset] for offset in (0,lag,2*lag))
+        for block in (a,b,c):
+            block -= block.mean(axis=2,keepdims=True)
+        def dot(u,v):
+            return np.einsum('ijk,ijk->i',u,v)
+        energy = dot(b,b)
+        first = 2*dot(a,b)/np.maximum(dot(a,a)+energy,1e-9)
+        second = 2*dot(b,c)/np.maximum(dot(c,c)+energy,1e-9)
+        best = max(best,float(np.minimum(first,second).max()))
+    return round(100*best,1)
+
+
+def plan_repetition(conditioning, check_phrases=False):
     """Look for short loops sustained locally, including nearly identical codes."""
     codes = np.asarray(conditioning[0][1]["audio_codes"][0], dtype=np.int64)
     sequences = list(zip(codes, codes[1:], codes[2:], codes[3:]))
     duplicate = 100*(1-len(set(sequences))/len(sequences)) if sequences else 0
     if len(codes) < 60:
-        return round(duplicate, 2), 0.0
+        return round(duplicate, 2), 0.0, None
     # ACE 1.5's six FSQ coordinates. The scalar token IDs themselves have
     # no distance meaning. Compare only within a 12 s window at 5 codes/s.
     levels = np.array([8, 8, 8, 5, 5, 5])
     basis = np.cumprod([1, *levels[:-1]])
     x = ((codes[:, None] // basis) % levels) / (levels - 1)
+    phrases = phrase_similarity(x) if check_phrases else None
     windows = np.lib.stride_tricks.sliding_window_view(x, 60, axis=0)[::10]
     centered = windows - windows.mean(axis=-1, keepdims=True)
     # A frozen 12 s block has no variance, so correlation alone misses it.
     if np.any(np.max(np.abs(centered), axis=(1, 2)) < 1e-8):
-        return round(duplicate, 2), 100.0
+        return round(duplicate, 2), 100.0, phrases
     peak = 0.0
     # At least three cycles. A chorus returning minutes later is not a loop.
     for lag in range(2, 21):
@@ -418,12 +433,12 @@ def plan_repetition(conditioning):
         energy = np.einsum('ijk,ijk->i', a, a) + np.einsum('ijk,ijk->i', b, b)
         similarity = 2*np.einsum('ijk,ijk->i', a, b) / np.maximum(energy, 1e-9)
         peak = max(peak, float(similarity.max()))
-    return round(duplicate, 2), round(100*peak, 1)
+    return round(duplicate, 2), round(100*peak, 1), phrases
 
 
 def repetition_risk(measures):
-    duplicate, local = measures
-    return max(duplicate / 10, local / 82)
+    duplicate, local, phrases = measures
+    return max(duplicate / 10, local / 82, (phrases or 0) / 65)
 
 
 class AcePlanChoice:
@@ -432,24 +447,27 @@ class AcePlanChoice:
     @classmethod
     def INPUT_TYPES(cls):
         return {"required": {"primary": ("CONDITIONING",),
-                             "alternative": ("CONDITIONING", {"lazy": True})}}
+                             "alternative": ("CONDITIONING", {"lazy": True})},
+                "optional": {"check_phrases": ("BOOLEAN", {"default": False})}}
 
     RETURN_TYPES = ("CONDITIONING",)
     FUNCTION = "choose"
     CATEGORY = "audio/assetforge"
 
-    def check_lazy_status(self, primary, alternative=None):
-        if alternative is None and repetition_risk(plan_repetition(primary)) >= 1:
+    def check_lazy_status(self, primary, alternative=None, check_phrases=False):
+        if alternative is None and repetition_risk(plan_repetition(primary,check_phrases)) >= 1:
             return ["alternative"]
         return []
 
-    def choose(self, primary, alternative=None):
-        first = plan_repetition(primary)
-        second = plan_repetition(alternative) if alternative is not None else None
+    def choose(self, primary, alternative=None, check_phrases=False):
+        first = plan_repetition(primary,check_phrases)
+        second = plan_repetition(alternative,check_phrases) if alternative is not None else None
         use_second = second is not None and repetition_risk(second) < repetition_risk(first)
         report = dict(primary_pct=first[0], primary_local=first[1], used_alternative=use_second,
                       alternative_pct=second[0] if second else None,
                       alternative_local=second[1] if second else None)
+        if check_phrases:
+            report.update(primary_phrase=first[2],alternative_phrase=second[2] if second else None)
         return {"ui": {"plan_check": [report]}, "result": (alternative if use_second else primary,)}
 
 

@@ -415,6 +415,7 @@ function musicDetails(data){
   '음색 참고 · '+refTime(r.start)+' – '+refTime(Math.min(r.seconds,r.start+30))+' · '+Math.round(r.strength*100)+'%')+'</p>':'';
  const retry=check?.alternative_pct!=null?'<small>기획 코드 중복률 '+check.primary_pct+'% → '+check.alternative_pct+'%'+
   (check.primary_local!=null?'<br>12초 구간 내 최대 유사도 '+check.primary_local+'% → '+check.alternative_local+'%':'')+
+  (check.primary_phrase!=null?'<br>연속 악구의 기획 코드 유사도 '+check.primary_phrase+'% → '+check.alternative_phrase+'%':'')+
   '<br>'+(check.used_alternative?'두 번째':'첫 번째')+' 초안으로 합성했습니다.</small>':'';
  return '<h3>사용한 생성 설정</h3><p>'+esc([p.planner?'1.7B 음악 기획':'직접 생성',p.bpm+' BPM',p.keyscale,meterName(p.timesignature),g.steps+'단계',guidance+g.cfg].join(' · '))+
  '</p><small>연주 시드 '+data.details.render_seed+' · 모델 출력 '+p.render_seconds+'초'+(q?.crossfade_ms?' · 루프 연결 '+q.crossfade_ms+' ms':'')+'</small>'+timing+concept+retry+source+

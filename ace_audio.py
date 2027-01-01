@@ -91,11 +91,15 @@ def graph_for(spec, prompt, seconds, attempt=0, *, plan=None, local_nodes=True):
         graph['2']['inputs']['opening'] = ['17', 0]
     if xl and local_nodes and plan['planner'] and seconds >= 60 and not steady_texture(spec['prompt']):
         primary = graph['2']
+        if plan.get('redraw_phrases'):
+            primary['inputs'].update(cfg_scale=1.65,top_p=.95)
         # Give the second plan an independent draw while preserving the audio seed.
         alternative = dict(primary['inputs'], seed=(planner_seed+1) % 2147483648, cfg_scale=1.6, top_p=.95,
                            temperature=min(1.5, primary['inputs']['temperature']+.1))
         graph['13'] = node(primary['class_type'], **alternative)
         graph['14'] = node('AssetForgeAcePlan', primary=['2', 0], alternative=['13', 0])
+        if plan.get('check_phrases'):
+            graph['14']['inputs']['check_phrases'] = True
         graph['5']['inputs']['positive'] = ['14', 0]
         graph['3']['inputs']['conditioning'] = ['14', 0]
     if spec.get('reference_id'):
@@ -137,11 +141,14 @@ def performance_risk(quality):
 
 
 def take_risk(quality):
-    """Compare clear failures first, then continuity. A tie keeps the first take."""
+    """Compare failure types first. Break ties on severity before tempo alone."""
+    locked = sum(p['share'] for p in quality.get('persistent_bands',[])) if quality.get('tone_lock') else 0
+    repeated = quality.get('phrase_repeat_pct',0)
     return (bool(quality.get('tone_lock')),
             bool(quality.get('stuck_tone') or quality.get('phase_issue')),
-            bool(quality.get('concentrated_pitches') or quality.get('phrase_repeat_pct',0)>=76),
-            len(performance_risk(quality)), -quality.get('pulse_support_pct',0))
+            bool(quality.get('concentrated_pitches') or repeated>=76),
+            len(performance_risk(quality)), locked, repeated if repeated>=76 else 0,
+            -quality.get('pulse_support_pct',0))
 
 
 def alternate_plan(plan,quality):
@@ -149,10 +156,9 @@ def alternate_plan(plan,quality):
     alternate = dict(plan,planner_seed=(plan['planner_seed']+104729)%2147483648)
     alternate.pop('opening',None)
     if any(take_risk(quality)[:3]):
-        # XL can synthesize directly from the full section map without audio codes.
-        alternate.update(planner=False,route='recovery_bgm')
-        alternate.pop('instrumental_mix',None)
-        alternate.pop('instrumental_mix_unavailable',None)
+        # Keep temporal guidance even after a collapsed take. Redraw the
+        # entire performance with a less constrained music planner.
+        alternate['redraw_phrases'] = True
     return alternate
 
 
@@ -176,10 +182,12 @@ def sound(spec, path, update):
     checks = dict(bright_attacks=expects_bright_attacks(intent), melodic_changes=expects_melodic_changes(intent),
                   steady=steady_texture(spec['prompt']))
     local_nodes = True
+    plan_node = {}
     if spec.get('music_model') == 'ace_step_15_xl_sft':
         # Studio can also attach to a separately started ComfyUI instance.
         neural_audio.wait_for_engine()
-        local_nodes = bool(engine.call(engine.COMFY+'/object_info/AssetForgeAcePlan', timeout=30))
+        plan_node = engine.call(engine.COMFY+'/object_info/AssetForgeAcePlan', timeout=30)
+        local_nodes = bool(plan_node)
         if local_nodes:
             node = engine.call(engine.COMFY+'/object_info/AssetForgeAceSampler', timeout=30)
             plan['cached_sampler'] = 'AssetForgeAceSampler' in node
@@ -202,6 +210,9 @@ def sound(spec, path, update):
                  and not spec.get('structure') and not any(t.strip().casefold()!='instrumental' for t in SECTION.findall(spec['prompt']))
                  and not flexible_pulse(spec['prompt']) and not re.search(
                      r'microtonal|detuned|pitch bend|tape wobble|미분음|디튠|피치 벤드',spec['prompt'],re.I))
+    if automatic and local_nodes and plan['render_seconds']>=60:
+        fields = plan_node.get('AssetForgeAcePlan',{}).get('input',{})
+        plan['check_phrases'] = 'check_phrases' in fields.get('optional',{})
     pulse_target = (plan['bpm'] if automatic and rhythmic_track(spec['prompt'])
                     and plan['bpm_source'] in ('manual','prompt') else None)
     candidate = None
@@ -237,7 +248,7 @@ def sound(spec, path, update):
                 plan['signal_retry'] = dict(seed=graph['5']['inputs']['seed'],issues=issues,
                                             planner_seed=candidate[-1]['planner_seed'],used_alternative=False,
                                             alternative_route=plan['route'])
-                update(' · '.join(issues)+' 감지 · '+('다른 기획으로 비교 중' if plan['planner'] else '구간별 직접 합성으로 비교 중'))
+                update(' · '.join(issues)+' 감지 · 다른 기획으로 비교 중')
                 continue
             if candidate:
                 retry = plan['signal_retry']
