@@ -1,4 +1,5 @@
 """Prompt-first music generation with the local ACE-Step 1.5 models."""
+import json
 import math
 import re
 import time
@@ -76,6 +77,8 @@ def graph_for(spec, prompt, seconds, attempt=0, *, plan=None, local_nodes=True):
         graph['2']['inputs'].pop('generate_audio_codes')
     if instrumental_mix:
         graph['2']['inputs'].update(mix_tags=plan['instrumental_mix'],instrumental_mix=True)
+        if plan.get('movements'):
+            graph['2']['inputs']['movements'] = json.dumps(plan['movements'],ensure_ascii=False)
     if vocal_mix:
         mix = prompt.rstrip(' .')+'. '+VOCAL_MIX
         if not plan['planner']:
@@ -96,6 +99,9 @@ def graph_for(spec, prompt, seconds, attempt=0, *, plan=None, local_nodes=True):
         # Give the second plan an independent draw while preserving the audio seed.
         alternative = dict(primary['inputs'], seed=(planner_seed+1) % 2147483648, cfg_scale=1.6, top_p=.95,
                            temperature=min(1.5, primary['inputs']['temperature']+.1))
+        if 'movements' in alternative:
+            shorter = dict(plan['movements'],context=max(10,plan['movements']['context']//2))
+            alternative['movements'] = json.dumps(shorter,ensure_ascii=False)
         graph['13'] = node(primary['class_type'], **alternative)
         graph['14'] = node('AssetForgeAcePlan', primary=['2', 0], alternative=['13', 0])
         if plan.get('check_phrases'):
@@ -129,6 +135,10 @@ def performance_risk(quality):
         issues.append('좌우 상쇄')
     if quality.get('phrase_repeat_pct',0)>=76:
         issues.append('짧은 악구가 연속 반복됨')
+    if quality.get('flat_arrangement'):
+        issues.append('전개와 절정의 음량·음색 대비 부족')
+    elif quality.get('weak_climax'):
+        issues.append('전환부터 절정까지 강약과 음색 변화 부족')
     if quality.get('pulse_drift'):
         issues.append('박동 변화')
     if quality.get('weak_pulse'):
@@ -148,14 +158,26 @@ def take_risk(quality):
             bool(quality.get('stuck_tone') or quality.get('phase_issue')),
             bool(quality.get('concentrated_pitches') or repeated>=76),
             len(performance_risk(quality)), locked, repeated if repeated>=76 else 0,
-            -quality.get('pulse_support_pct',0))
+            -quality.get('pulse_support_pct',0),
+            -quality.get('movement_range_db',0) if quality.get('flat_arrangement') else 0,
+            quality.get('phrase_repeat_pct',0),-min(3,quality.get('climax_rise_db',0)))
 
 
 def alternate_plan(plan,quality):
     """Keep the requested song parameters, but do not reuse a collapsed LM prefix."""
     alternate = dict(plan,planner_seed=(plan['planner_seed']+104729)%2147483648)
     alternate.pop('opening',None)
-    if any(take_risk(quality)[:3]):
+    collapsed = any(take_risk(quality)[:3])
+    if plan.get('movements') and (quality.get('flat_arrangement') or quality.get('weak_climax') or collapsed):
+        alternate['movements'] = dict(plan['movements'],context=max(10,plan['movements']['context']//2))
+        if quality.get('flat_arrangement') or quality.get('weak_climax'):
+            stages = [dict(s) for s in plan['movements']['stages']]
+            if len(stages)==6:
+                stages[2]['direction'] = 'Quiet exposed variation, sparse low notes separated by silence. Hold back the main theme.'
+                stages[3]['direction'] = 'Rebuild in layers, one register at a time. Rising sequence over suspended harmony, then a breath.'
+                stages[4]['direction'] = 'Strong downbeat resolves the suspension. '+stages[4]['direction']
+                alternate['movements']['stages'] = stages
+    if collapsed:
         # Keep temporal guidance even after a collapsed take. Redraw the
         # entire performance with a less constrained music planner.
         alternate['redraw_phrases'] = True
@@ -200,6 +222,10 @@ def sound(spec, path, update):
         fields = info.get('AssetForgeAceContinue', {}).get('input', {})
         if plan.get('instrumental_mix') and 'instrumental_mix' not in fields.get('optional', {}):
             plan['instrumental_mix_unavailable'] = True
+        if plan.get('movements') and ('movements' not in fields.get('optional',{})
+                                      or plan.get('instrumental_mix_unavailable')):
+            plan.pop('movements')
+            plan['movements_unavailable'] = True
         if bring_vocal_forward(spec) and 'mix_tags' not in fields.get('optional', {}):
             plan['mix_unavailable'] = True
         if plan.get('opening') and (not fields or not engine.call(
@@ -213,6 +239,8 @@ def sound(spec, path, update):
     if automatic and local_nodes and plan['render_seconds']>=60:
         fields = plan_node.get('AssetForgeAcePlan',{}).get('input',{})
         plan['check_phrases'] = 'check_phrases' in fields.get('optional',{})
+    if automatic and plan.get('movements'):
+        checks['movement_ends'] = [stage['end']/5 for stage in plan['movements']['stages']]
     pulse_target = (plan['bpm'] if automatic and rhythmic_track(spec['prompt'])
                     and plan['bpm_source'] in ('manual','prompt') else None)
     candidate = None
@@ -274,7 +302,7 @@ def sound(spec, path, update):
         update('음색과 음량 조정 중')
         raw = quality
         data, eq = master(data, rate, raw, tame_highs=not FILTERED.search(spec['prompt']),
-                          vocals=bring_vocal_forward(spec))
+                          vocals=bring_vocal_forward(spec),instrumental=not spec.get('lyrics'))
         data *= .89 / np.max(np.abs(data))
         recheck = bool(eq.get('band_cuts'))
         quality = analyze(data, rate, transition,check_continuity=recheck,pulse_target=pulse_target,**checks)
@@ -293,6 +321,10 @@ def sound(spec, path, update):
         quality['warnings'].append('비교 후에도 특정 주파수에 소리가 집중돼 있습니다. 다음 변주를 권장합니다.')
     if quality.get('phrase_repeat_pct',0)>=76:
         quality['warnings'].append('여러 마디의 비슷한 소리가 연달아 반복되는 구간이 있습니다.')
+    if quality.get('flat_arrangement'):
+        quality['warnings'].append('구간별 평균 신호 레벨과 주파수 분포의 차이가 작습니다.')
+    elif quality.get('weak_climax'):
+        quality['warnings'].append('중반 전환과 후반 절정의 음량·음색 차이가 작습니다.')
     update('오디오 저장')
     if plan['bpm_source'] in ('manual', 'prompt'):
         quality['pulse_bpms'] = pulse_candidates(data, rate)
@@ -306,6 +338,8 @@ def sound(spec, path, update):
         quality['warnings'].append('보컬 합성 설정을 적용하려면 스튜디오와 ComfyUI를 재시작해 주세요.')
     if plan.get('instrumental_mix_unavailable'):
         quality['warnings'].append('배경음 전용 합성 설정을 쓰려면 스튜디오와 ComfyUI를 재시작해 주세요.')
+    elif plan.get('movements_unavailable'):
+        quality['warnings'].append('구간별 기획 노드를 불러오지 못해 한 번에 기획했습니다. 스튜디오와 ComfyUI를 재시작해 주세요.')
     if plan.get('concept_unsaved'):
         quality['warnings'].append('공통 편곡을 저장하지 못했습니다. 저장 공간을 확인하세요.')
     if plan.get('arrangement')=='fallback':

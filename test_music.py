@@ -218,6 +218,101 @@ class MusicTests(unittest.TestCase):
         self.assertNotIn('Snare backbeat',graph['2']['inputs']['tags'])
         self.assertIn('[Intro - piano]',manual['lyrics'])
 
+    def test_staged_bgm_preserves_shared_opening_and_global_mix(self):
+        import json
+        from assetforge_ace import plan_movements
+        plan,graph = prepare()
+        settings = graph['2']['inputs']
+        arc = json.loads(settings['movements'])
+        self.assertLess(json.loads(graph['13']['inputs']['movements'])['context'],arc['context'])
+        calls = []
+        class Clip:
+            def tokenize(self,text,**options):
+                return dict(lm_metadata={},lm_prompt=[[text]],lm_prompt_negative=[['negative']],
+                            qwen3_06b=text,lyrics=options['lyrics'])
+            def encode_from_tokens_scheduled(self,tokens):
+                calls.append(tokens)
+                n = tokens['lm_metadata']['min_tokens']
+                return [[tokens['qwen3_06b'],dict(audio_codes=[[len(calls)]*n],lyrics=tokens['lyrics'])]]
+        tokens = dict(qwen3_06b='full mix',lyrics=plan['lyrics'],lm_metadata=dict(min_tokens=1500))
+        result = plan_movements(Clip(),tokens,dict(seed=4),arc,[7]*25,100,200)
+        self.assertEqual(len(calls),6)
+        self.assertEqual([s['label'] for s in arc['stages']][2:5],['전환','고조','절정'])
+        self.assertEqual(calls[0]['lm_prompt'][0][1:],[(107,1.)]*25)
+        for i in range(1,6):
+            self.assertEqual(calls[i]['lm_prompt_negative'][0][-1],(100+i,1.))
+        self.assertEqual(result[0][0],'full mix')
+        self.assertEqual(result[0][1]['lyrics'],plan['lyrics'])
+        codes = result[0][1]['audio_codes'][0]
+        self.assertEqual(codes[:25],[7]*25)
+        self.assertEqual(len(codes),1500)
+        for i,part in enumerate(arc['stages']):
+            self.assertEqual(codes[part['end']-1],i+1)
+
+    def test_staged_bgm_boundaries_and_exclusions(self):
+        for kw in [dict(lyrics='[Verse]\nhello'),dict(music_seconds=30),dict(music_planner=False),
+                   dict(structure='[Intro]\n[Outro]'),dict(prompt='ambient drone'),
+                   dict(prompt='quiet piano, constant dynamics')]:
+            self.assertNotIn('movements',prepare(**kw)[0])
+        for seconds in (60,90,300,1000):
+            plan,_ = prepare(music_seconds=seconds,loop_mode='on')
+            stages = plan['movements']['stages']
+            self.assertEqual(stages[-1]['end'],5*plan['render_seconds'])
+            self.assertEqual(stages[-1]['label'],'연결')
+            self.assertGreaterEqual(min(np.diff([0]+[s['end'] for s in stages])),25)
+
+    def test_midrange_cut_preserves_transients_and_clean_notes(self):
+        from scipy.signal import butter, sosfilt
+        rate = 48000
+        rng = np.random.default_rng(42)
+        noise = sosfilt(butter(4,[2450,4500],fs=rate,btype='bandpass',output='sos'),
+                        rng.normal(0,.25,2*rate)).astype('float32')
+        for source in [noise,np.sin(2*np.pi*3000*np.arange(2*rate)/rate).astype('float32'),
+                       np.pad(noise[:rate//10],(0,2*rate-rate//10))]:
+            audio = np.stack([source,source*.5],axis=1)
+            report = {}
+            tame_sustained_highs(audio,rate,instrumental=report)
+            if source is noise:
+                self.assertTrue(0<report['harsh_cut_db']<=2.5)
+                self.assertLess(np.linalg.norm(audio[:,0]),np.linalg.norm(source))
+                np.testing.assert_allclose(audio[:,0],2*audio[:,1],atol=1e-6)
+            else:
+                self.assertEqual(report['harsh_cut_db'],0)
+                np.testing.assert_array_equal(audio[:,0],source)
+
+    def test_climax_contrast_ignores_quiet_intro_and_outro(self):
+        from music_quality import movement_contrast
+        bands = np.ones((120,9))
+        bands[:20] *= .1
+        bands[100:] *= .2
+        ends = [10,20,30,40,50,60]
+        plateau = movement_contrast(bands,ends)
+        self.assertFalse(plateau['flat_arrangement'])
+        self.assertTrue(plateau['weak_climax'])
+        bands[60:80] *= 1.45
+        bands[80:100] *= 2
+        rising = movement_contrast(bands,ends)
+        self.assertFalse(rising['weak_climax'])
+        self.assertEqual(rising['climax_rise_db'],3.0)
+        self.assertLess(ace_audio.take_risk(rising),ace_audio.take_risk(plateau))
+        plan,_ = prepare()
+        retry = ace_audio.alternate_plan(plan,plateau)
+        self.assertNotEqual(plan['movements']['stages'][3]['direction'],retry['movements']['stages'][3]['direction'])
+
+    def test_flat_arrangement_needs_both_level_and_colour_evidence(self):
+        from music_quality import movement_contrast
+        ends = [12,24,36,48,60]
+        bands = np.ones((120,9))
+        bands[96:] = .001
+        flat = movement_contrast(bands,ends)
+        self.assertTrue(flat['flat_arrangement'])
+        bands[72:96]*=3
+        varied = movement_contrast(bands,ends)
+        self.assertFalse(varied['flat_arrangement'])
+        self.assertLess(ace_audio.take_risk(varied),ace_audio.take_risk(flat))
+        bands[72:96] = [9,0,0,0,0,0,0,0,0]
+        self.assertFalse(movement_contrast(bands,ends)['flat_arrangement'])
+
     def test_bgm_mix_keeps_all_section_directions(self):
         from assetforge_ace import AceContinue
         class Clip:
@@ -239,6 +334,11 @@ class MusicTests(unittest.TestCase):
         def cond(x):
             return [[None,{'audio_codes':[x]}]]
         choice = AcePlanChoice()
+        longer = rng.integers(0,64000,600)
+        for i in (1,2):
+            longer[i*120:(i+1)*120] = longer[:120] ^ i
+        self.assertEqual(choice.check_lazy_status(cond(longer)),[])
+        self.assertEqual(choice.check_lazy_status(cond(longer),check_phrases=True),['alternative'])
         self.assertEqual(choice.check_lazy_status(cond(codes)),[])
         self.assertEqual(choice.check_lazy_status(cond(codes),check_phrases=True),['alternative'])
         spaced = rng.integers(0,64000,600)

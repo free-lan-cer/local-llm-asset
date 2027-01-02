@@ -18,6 +18,42 @@ def request(prompt, **kwargs):
 
 
 class ImagePlanning(unittest.TestCase):
+    def test_game_art_refines_existing_latent_and_preserves_reference(self):
+        spec = request('knight in silver armor',visual_style='game',ai=False)
+        guide = Image.new('RGB',(832,1216))
+        plan = image_plan.make_plan(spec,{},guide_size=guide.size)
+        with patch('image_reference.comfy_input',return_value=nullcontext('guide.png')), \
+             patch.object(engine,'render',return_value=Image.new('RGB',(1040,1520))):
+            image,graph = image_plan.render(spec,plan,lambda _:None,guide)
+        self.assertEqual(graph['5']['inputs']['denoise'],.34)
+        self.assertEqual(graph['9']['inputs']['samples'],['5',0])
+        self.assertEqual(graph['10']['inputs']['latent_image'],['9',0])
+        self.assertEqual(graph['6']['inputs']['samples'],['10',0])
+        self.assertEqual(plan['refined'],image.size)
+        self.assertEqual(image_plan.resize(image,spec,plan).size,guide.size)
+        for options in (dict(image_refine=False),dict(render_3d=True),dict(prompt='pixel art knight')):
+            self.assertFalse(image_plan.make_plan(dict(spec,**options),{})['detail_pass'])
+
+    def test_game_art_oom_falls_back_without_changing_seed(self):
+        spec = request('forest ruins',visual_style='game',ai=False)
+        plan = image_plan.make_plan(spec,dict(subject='scene'))
+        with patch.object(engine,'render',side_effect=[RuntimeError('CUDA out of memory'),'base']) as render:
+            image,graph = image_plan.render(spec,plan,lambda _:None)
+        self.assertEqual(image,'base')
+        self.assertTrue(plan['memory_limited'])
+        self.assertNotIn('10',graph)
+        self.assertEqual(graph['5'],render.call_args_list[0].args[0]['5'])
+
+    def test_translate_without_vision_review(self):
+        spec = request('유리병 속의 은빛 나무',ai=False,visual_style='game')
+        with patch.object(engine,'gemma',return_value=dict(subject='object',description='silver tree in glass')) as g:
+            with patch.object(image_plan,'_briefs',image_plan.OrderedDict()):
+                self.assertEqual(image_plan.interpret(spec,lambda _:None),({},''))
+                brief,_ = image_plan.interpret(dict(spec,image_translate=True),lambda _:None,object())
+        g.assert_called_once()
+        self.assertIsNone(g.call_args.kwargs['image'])
+        self.assertIn('silver tree in glass',image_plan.make_plan(spec,brief)['prompt'])
+
     def test_english_keeps_original_style(self):
         text = 'quiet forest at dusk, muted teal gouache'
         plan = image_plan.make_plan(request(text), dict(subject='scene',description='bright sun'))

@@ -157,13 +157,15 @@ _briefs = OrderedDict()
 
 def interpret(spec, update, guide=None):
     text = spec['prompt']
-    if not spec['ai']:
+    if not spec['ai'] and not (spec.get('image_translate') and re.search(r'[가-힣ぁ-ヿ一-鿿]',text)):
         return {}, ''
-    key = (engine.MODEL,text,spec.get('image_reference',''))
+    if not spec['ai']:
+        guide = None
+    key = (engine.MODEL,text,spec.get('image_reference','') if guide is not None else '')
     if key in _briefs:
         _briefs.move_to_end(key)
         return dict(_briefs[key],_reused=True),''
-    update('Gemma · 구도와 화풍 읽기')
+    update('Gemma · 구도와 화풍 읽기' if spec['ai'] else 'Gemma · 이미지 설명 번역')
     try:
         result = engine.gemma(text, INSTRUCTION, BRIEF, 0, context=8192, output_tokens=1800,image=guide,visual=True)
         if not isinstance(result,dict) or not result.get('description','').strip():
@@ -212,7 +214,7 @@ def make_plan(spec, brief, style='', warning='', *, guide_size=None):
     anime_style = not realism and (ANIME.search(source) or (figure and len(names)==2)
                                    or (guide_size and brief.get('source_style')=='anime'))
     reference_anime = bool(anime_style)
-    if profile!='auto':
+    if profile not in ('auto','game'):
         anime_style = profile=='anime'
     if spec.get('render_3d') or RENDER.search(source):
         medium = 'render'
@@ -313,6 +315,23 @@ def make_plan(spec, brief, style='', warning='', *, guide_size=None):
             avoid.append('outdoors, landscape, scenery, buildings')
     elif medium=='pixel':
         head.append('pixel art, crisp pixel clusters')
+    elif profile=='game':
+        # Put the identity and requested camera ahead of secondary surface detail.
+        head.insert(len(names),'game concept art, readable silhouette, controlled palette, directional light')
+        if figure:
+            tail.append('precise facial features, clear costume construction, natural fabric tension, fine edge highlights')
+            if not (guide_size or spec['alpha'] or brief.get('scenery') or re.search(
+                    r'배경|하늘|숲|성당|거리|background|sky|landscape|forest|castle|street',text,re.I)):
+                tail.append('quiet tonal backdrop, soft contact shadow')
+        elif subject=='scene':
+            tail.append('foreground framing, clear paths, layered atmospheric depth, selective detail at focal point')
+        elif subject=='interface':
+            tail.append('consistent spacing, cohesive visual hierarchy, restrained ornament, crisp bevels')
+        else:
+            tail.append('precise contours, distinct surface finishes, deliberate highlights, uncluttered composition')
+        if anime:
+            tail.append('fine tapered linework, layered anime shading, subtle reflected light')
+        avoid.append('busy backdrop, muddy colors, blown highlights, oversharpening, excessive bloom, illegible details')
     elif profile=='painted':
         head[:0] = ['semi-realistic fantasy game key art, painterly edges, nuanced values, layered color, rich material detail']
         avoid.append('flat cel shading, outlines, low poly, plastic skin, cartoon screenshot')
@@ -333,14 +352,18 @@ def make_plan(spec, brief, style='', warning='', *, guide_size=None):
         avoid.append(anime_avoid)
     if kind=='icon':
         head[:0] = ['(single RPG skill icon:1.25), centered emblem, one large readable silhouette',
-                    'bold contrast, clear shape at small scale, clean edges, space around the motif']
+                    'bold contrast, clear shape at small scale, clean edges, space around the motif',
+                    'limited palette, one bright focal accent, controlled glow, crisp interior shapes']
         avoid.append('icon sheet, grid, multiple icons, character sheet, interface screenshot, numbers, typography, captions')
         if not re.search(r'프레임|테두리|액자|frame|border',text,re.I):
             avoid.append('decorative frame, button bezel')
     elif kind=='sprite':
         head.append('single game sprite, centered')
     positive = join([*head,description,style,*tail])
+    detail_pass = (profile=='game' and medium not in ('pixel','render') and kind!='icon'
+                   and spec.get('image_refine',True) and not spec.get('extend_only'))
     return dict(subject=subject, full=full, front=front, medium=medium, native=native, translated=translated,
+                detail_pass=detail_pass,
                 visual_style=profile,
                 scenery=brief.get('scenery',''),
                 output=output,base=base,reference=spec.get('image_reference',''),traits=traits,
@@ -398,7 +421,8 @@ def render(spec, plan, update, guide=None):
     guided = guide is not None
     is_render = plan['medium']=='render'
     strength = spec.get('image_strength')
-    denoise = round(1-strength,3) if strength is not None else (.54 if is_render else .42)
+    denoise = round(1-strength,3) if strength is not None else (
+        .54 if is_render else .34 if plan.get('visual_style')=='game' else .42)
     traits = plan.get('traits','')
     retry_crop = retry_front = retry_traits = retry_flat = False
     for attempt in range(2):
@@ -424,7 +448,20 @@ def render(spec, plan, update, guide=None):
         with image_reference.comfy_input(guide,(w,h)) if guided else nullcontext() as filename:
             graph = engine.workflow(prompt,plan['negative'],w,h,seed,spec['steps'],checkpoint=plan['checkpoint'],
                                     source=filename,denoise=denoise if guided else 1.)
-            image = engine.render(graph)
+            if plan.get('detail_pass') and not plan.get('memory_limited'):
+                update('게임 원화 · 기본 구도와 세부 재질 생성')
+                graph = engine.refine_art(graph,guided)
+            try:
+                image = engine.render(graph)
+            except RuntimeError as exc:
+                if '10' not in graph or not re.search(
+                        'out of memory|outofmemory|allocation on device|not enough memory|메모리 부족',str(exc),re.I):
+                    raise
+                update('메모리에 맞춰 기본 해상도 원화로 저장')
+                plan['memory_limited'] = True
+                graph = engine.workflow(prompt,plan['negative'],w,h,seed,spec['steps'],checkpoint=plan['checkpoint'],
+                                        source=filename,denoise=denoise if guided else 1.)
+                image = engine.render(graph)
         frame = []
         if spec['ai'] and plan['subject']=='character' and (plan['full'] or traits or is_render):
             update('Gemma · 인물 구도와 외형 확인')
@@ -447,6 +484,9 @@ def render(spec, plan, update, guide=None):
         if guided and strength is None:
             denoise = .64 if retry_flat else (.44 if is_render else .30)
     _,image,graph,frame,native = best
+    if '10' in graph:
+        plan['refined'] = image.size
+        plan.pop('memory_limited',None)
     plan.update(frame=frame, attempts=attempt+1+(plan['base']['attempts'] if plan.get('base') else 0),
                 prompt=graph['2']['inputs']['text_g'],native=native)
     if guided:

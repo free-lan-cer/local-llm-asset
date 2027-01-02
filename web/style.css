@@ -52,7 +52,7 @@ input:focus,textarea:focus,select:focus{border-color:var(--purple);outline:0}
 #imageHeader{background:transparent;gap:5px;padding:0}
 #imageHeader button{border:1px solid #3b3945;font-size:12.5px;white-space:nowrap;padding:0 3px}
 #imageHeader button[data-output="icon"]{flex:1.2}
-#visualStyle{display:flex;align-items:center;gap:5px;font-size:12px;color:var(--muted)}
+#visualStyle{display:flex;align-items:center;flex-wrap:wrap;gap:5px;font-size:12px;color:var(--muted)}
 #visualStyle span{margin-right:auto}
 #visualStyle button{border:1px solid transparent;padding:6px 9px;border-radius:8px;font-size:12px;background:#202029;color:#b9b8ca}
 #visualStyle button[aria-pressed="true"]{border-color:#8260c9;color:#e1d6ff;background:#33294d}

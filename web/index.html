@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ko"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Asset Forge · 로컬 에셋 스튜디오</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/style.css?v=visual2">
+<title>Asset Forge · 로컬 에셋 스튜디오</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/style.css?v=gameart1">
 </head><body>
 <header><div class="wrap bar"><a class="brand" href="/"><img src="/logo.svg" alt="">Asset Forge</a>
 <nav id="nav"><button data-tab="studio"><i data-i="studio"></i>생성 스튜디오</button><button data-tab="library"><i data-i="grid"></i>보관함</button><button data-tab="queue"><i data-i="queue"></i>작업 대기열 <span id="badge"></span></button><button data-tab="presets"><i data-i="bookmark"></i>프리셋</button></nav>
@@ -33,6 +33,7 @@
 <div id="visualStyle" role="group" aria-label="화풍">
 <span>화풍</span>
 <button type="button" data-look="auto" aria-pressed="true">자동</button>
+<button type="button" data-look="game" aria-pressed="false">게임 원화</button>
 <button type="button" data-look="anime" aria-pressed="false">애니 원화</button>
 <button type="button" data-look="painted" aria-pressed="false">반실사</button>
 <button type="button" data-look="realistic" aria-pressed="false">실사</button>
@@ -106,8 +107,8 @@
 <small id="modelOptions" hidden>일반·SD·장신·건장한 체형, 얼굴형과 눈매, 헤어, 리본·보닛·모자, 드레스·앞치마·갑옷, 소매와 치마 길이, 날개와 손 장비를 조합합니다. 한 장에서 보이지 않는 부분은 기본 형태로 만듭니다.</small>
 <div id="imageFields"><div class="row"><label>저장 형식<select id="format"><option value="png">PNG</option><option value="webp">WebP</option></select></label>
 <label class="toggle"><input type="checkbox" id="alpha"><span></span>배경 투명화</label></div>
-<label class="toggle"><input type="checkbox" id="imageRefine" checked><span></span>확대할 때 선명도 보정</label>
-<small>원본 크기와 투명 이미지, 픽셀 아트에는 적용하지 않습니다. 전신은 체형을 유지하고 필요한 방향으로 배경을 확장합니다.</small>
+<label class="toggle"><input type="checkbox" id="imageRefine" checked><span></span>세부 묘사 및 확대 보정</label>
+<small>게임 원화는 윤곽과 재질을 한 번 더 생성합니다. 확대 선명도 보정은 불투명 이미지에 적용합니다. 픽셀 아트와 원화 고정은 제외합니다.</small>
 <label>제외할 요소<textarea id="negative" rows="2" maxlength="600"></textarea></label></div></details>
 <div class="actions"><button type="submit" id="sample" class="secondary" hidden>30초 시안</button><button id="generate" class="primary" type="submit"><i data-i="spark"></i><span id="generateText">에셋 생성</span></button><button type="button" class="square" data-action="save" title="현재 설정을 프리셋으로 저장"><i data-i="bookmark"></i></button></div>
 <small id="sampleNote" hidden>같은 프롬프트와 변주 번호는 곡의 기본 구성을 유지합니다. 다른 멜로디를 원하면 다음 변주를 선택하세요.</small>
@@ -120,4 +121,4 @@
 <section id="other" hidden></section></main>
 <dialog id="modal"><div class="line"><h2 id="modalTitle"></h2><button data-action="close" title="닫기"><i data-i="close"></i></button></div><div id="modalBody"></div></dialog>
 <div id="toast" role="status" hidden></div>
-<script src="/app.js?v=acephrases1"></script></body></html>
+<script src="/app.js?v=gameart1"></script></body></html>

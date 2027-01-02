@@ -75,7 +75,7 @@ def _dynamic_cut(data, rate, strength, limit, cutoff, kind):
     return round(limit*float(depth.max()), 2)
 
 
-def tame_sustained_highs(data, rate, *, control_edge=False):
+def tame_sustained_highs(data, rate, *, control_edge=False, instrumental=None):
     """Distinguish high-frequency hiss from a sustained, piercing lead."""
     n = rate // 20
     count = len(data) // n
@@ -87,6 +87,8 @@ def tame_sustained_highs(data, rate, *, control_edge=False):
     lo, hi = np.searchsorted(bands, [8000, 16000])
     noisy = np.zeros(count, dtype=np.float32)
     prominent = np.zeros_like(noisy)
+    harsh = np.zeros_like(noisy)
+    lower,upper_edge = np.searchsorted(bands,[2400,4700])
     mid, edge, top = np.searchsorted(bands, [1000, 3500, 7500])
     for start in range(0, count, 128):
         part = frames[start:start+128]
@@ -96,6 +98,15 @@ def tame_sustained_highs(data, rate, *, control_edge=False):
         total = np.maximum(power[:,1:].sum(axis=1), 1e-8)
         share = high.sum(axis=1)/total
         noisy[start:start+len(part)] = (flatness > .4) & (share > .04) & (high.mean(axis=1) > .001)
+        if instrumental is not None:
+            # Require broad, noisy energy. A clean sustained note or an
+            # isolated cymbal should retain its upper harmonics and attack.
+            band = power[:,lower:upper_edge]+1e-12
+            spread = np.exp(np.log(band).mean(axis=1))/band.mean(axis=1)
+            fraction = band.sum(axis=1)/total
+            harsh[start:start+len(part)] = ((spread>.08) & (fraction>.10)
+                & (band.sum(axis=1)>.55*power[:,mid:lower].sum(axis=1))
+                & (total>.00004*n*n))
         if control_edge:
             # Measure both absolute share and balance against the neighboring
             # mids so a bright hit or a thin, quiet reverb tail won't trigger it.
@@ -109,6 +120,12 @@ def tame_sustained_highs(data, rate, *, control_edge=False):
     hiss = _dynamic_cut(data, rate, np.clip((density-.5)*2, 0, 1), 1.5, 8000, 'highpass')
     occupancy = np.convolve(prominent, np.ones(15)/15, mode='same')
     edge_cut = _dynamic_cut(data, rate, np.clip((occupancy-.5)*2, 0, 1), 2.0, (3500,7500), 'bandpass')
+    if instrumental is not None:
+        density = np.convolve(harsh,np.ones(9)/9,mode='same')
+        depth = np.clip((density-.4)/.6,0,1)
+        # Limit overlap with the existing edge filter.
+        depth *= 1-.6*np.clip((occupancy-.5)*2,0,1)
+        instrumental['harsh_cut_db'] = _dynamic_cut(data,rate,depth,2.5,(2400,4700),'bandpass')
     return hiss, edge_cut
 
 
@@ -133,7 +150,7 @@ def soften_locked_bands(data,rate,quality):
     return data,applied
 
 
-def master(data, rate, raw, *, tame_highs=True, vocals=False):
+def master(data, rate, raw, *, tame_highs=True, vocals=False, instrumental=False):
     """Correct excess lows and narrow interference without saturating peaks."""
     bass_db = -min(4, max(0, (raw['low_pct']-45)*.12))
     def band(freq, kind):
@@ -144,7 +161,9 @@ def master(data, rate, raw, *, tame_highs=True, vocals=False):
     if raw['whistle']:
         data = filtered(data, rate, tf2sos(*iirnotch(15750,45,rate)))
     data,band_cuts = soften_locked_bands(data,rate,raw)
-    reduction, edge_cut = (tame_sustained_highs(data, rate, control_edge=raw['high_pct'] >= 4)
+    report = {}
+    reduction, edge_cut = (tame_sustained_highs(data, rate, control_edge=raw['high_pct'] >= 4,
+                                              instrumental=report if instrumental else None)
                            if tame_highs else (0.0, 0.0))
     presence = lift_center(data, rate) if vocals else 0.0
     # The caller applies a single linked peak gain after filtering. A nonlinear
@@ -152,7 +171,7 @@ def master(data, rate, raw, *, tame_highs=True, vocals=False):
     if np.max(np.abs(data)) < 1e-6:
         raise ValueError('보정 후 신호가 너무 약합니다.')
     return data, dict(bass_db=round(bass_db,1), presence_db=presence, treble_cut_db=reduction,
-                      edge_cut_db=edge_cut,band_cuts=band_cuts)
+                      edge_cut_db=edge_cut,band_cuts=band_cuts,**report)
 
 
 def section_change(bands):
@@ -172,6 +191,36 @@ def section_change(bands):
     shares = sections/np.maximum(energy[:,None],1e-12)
     differences = np.abs(np.diff(shares,axis=0)).sum(axis=1)/2
     return round(float(differences[pairs].mean()*100),1)
+
+
+def movement_contrast(bands, ends):
+    """Compare active 1 s frames before the fade or loop transition."""
+    frames = bands[::2]
+    floor = max(1e-12,frames.sum(axis=1).max()*.001)
+    sections = []
+    start = 0
+    for end in ends[:-1]:
+        part = frames[start:round(end)]
+        active = part[part.sum(axis=1)>floor]
+        if len(active)<3:
+            return {}
+        sections.append(active.mean(axis=0))
+        start = round(end)
+    power = np.stack(sections)
+    energy = power.sum(axis=1)
+    level = 10*np.log10(energy/energy.max())
+    shares = power/energy[:,None]
+    shift = float(np.abs(np.diff(shares,axis=0)).sum(axis=1).mean()*50)
+    span = float(np.ptp(level))
+    result = dict(movement_levels_db=[round(float(v),1) for v in level],movement_range_db=round(span,1),
+                  movement_shift_pct=round(shift,1),flat_arrangement=span<1.6 and shift<10)
+    if len(level)==5:
+        rise = float(level[4]-level[2])
+        contrast = float(np.abs(shares[4]-shares[2]).sum()*50)
+        # Also catch tracks with a quiet intro and a long mid-song plateau.
+        result.update(climax_rise_db=round(rise,1),climax_shift_pct=round(contrast,1),
+                      weak_climax=rise<.6 and contrast<9 and float(np.ptp(level[2:]))<1.6)
+    return result
 
 
 def pulse_candidates(data, rate):
@@ -347,7 +396,7 @@ def continuity(data,rate,votes,audible,pulse_target=None):
 
 
 def analyze(data, rate, loop_info, *, bright_attacks=False, melodic_changes=False, steady=False,
-            check_continuity=False,pulse_target=None):
+            check_continuity=False,pulse_target=None,movement_ends=None):
     """Report symptoms, never grade composition or EQ a track to a fixed target."""
     energy = energy_blocks(data, rate)
     active = np.flatnonzero(energy > max(.001, energy.max()*.02))
@@ -381,6 +430,8 @@ def analyze(data, rate, loop_info, *, bright_attacks=False, melodic_changes=Fals
     warnings = []
     # Evaluate active seconds so quiet intros and fades cannot trigger a warning.
     bands = np.concatenate(levels)
+    if movement_ends:
+        loop_info = dict(loop_info,**movement_contrast(bands,movement_ends))
     energy = bands.sum(axis=1)
     upper = bands[:,edges.index(4000):].sum(axis=1)
     air_band = bands[:,edges.index(8000):].sum(axis=1)

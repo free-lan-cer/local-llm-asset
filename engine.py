@@ -132,6 +132,20 @@ def workflow(prompt, negative, w, h, seed, steps, *, checkpoint=CHECKPOINT, sour
     return graph
 
 
+def refine_art(graph, guided):
+    """Refine the same latent at 1.25x per side, within the local 8 GB target."""
+    graph = dict(graph)
+    base = graph['5']['inputs']
+    graph['9'] = dict(class_type='LatentUpscaleBy',inputs=dict(
+        samples=['5',0],upscale_method='bislerp',scale_by=1.25))
+    graph['10'] = dict(class_type='KSampler',inputs=dict(
+        base,latent_image=['9',0],steps=12,cfg=min(5.,base['cfg']),sampler_name='dpmpp_2m',
+        scheduler='karras',denoise=min(.18,base['denoise']*.6) if guided else .24))
+    graph['6'] = dict(class_type='VAEDecodeTiled',inputs=dict(
+        samples=['10',0],vae=['1',2],tile_size=768,overlap=96,temporal_size=64,temporal_overlap=8))
+    return graph
+
+
 def render(graph):
     from PIL import Image
     for _ in range(90):

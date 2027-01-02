@@ -1,4 +1,6 @@
 """Asset Forge's local ComfyUI nodes for ACE-Step 1.5."""
+import json
+import math
 import re
 import time
 import logging
@@ -138,6 +140,48 @@ class AceOpening:
         return (tuple(codes),)
 
 
+def plan_movements(clip, tokens, options, blueprint, opening, start, end):
+    """Continue a rolling music-code prefix. XL decodes one continuous timeline."""
+    expected = tokens["lm_metadata"]["min_tokens"]
+    stages = blueprint["stages"]
+    context = blueprint["context"]
+    if (len(stages) not in (5,6) or stages[-1]["end"]!=expected or not 1<=context<=60 or
+            not all(isinstance(s["end"],int) for s in stages)):
+        raise ValueError("ACE-Step 구간 길이를 확인해 주세요.")
+    codes = list(opening or ())
+    for i,stage in enumerate(stages):
+        count = stage["end"]-len(codes)
+        if not 0<count<=expected-len(codes):
+            raise ValueError("ACE-Step 구간 순서를 확인해 주세요.")
+        # Shorten the history entering the bridge to let the previous groove
+        # give way. Preserve the shared opening in full on both drafts.
+        history = len(codes) if i==0 else (max(1,context//2) if i==2 else context)
+        prefix = [(start+code,1.0) for code in codes[-history:]]
+        last = i==len(stages)-1
+        # Leave room beyond the cut to discourage an outro at every boundary.
+        remaining = min(100,expected-stage["end"])
+        duration = math.ceil((len(prefix)+count+remaining)/5)
+        local = dict(options,lyrics=stage["lyrics"],duration=duration,
+                     seed=(options["seed"]+i*65537)%2147483648)
+        prompt = 'Instrumental. '+blueprint["style"]+'. '+stage["direction"]
+        part = clip.tokenize(prompt,**local)
+        for name in ("lm_prompt","lm_prompt_negative"):
+            part[name] = [part[name][0]+prefix]
+        part["lm_metadata"].update(min_tokens=count,max_tokens=count)
+        if last:
+            # Keep global conditioning for synthesis, not the ending's timbre.
+            part["qwen3_06b"] = tokens["qwen3_06b"]
+            part["lyrics"] = tokens["lyrics"]
+        result = clip.encode_from_tokens_scheduled(part)
+        generated = result[0][1]["audio_codes"][0]
+        if len(generated)!=count or not all(0<=code<end-start for code in generated):
+            raise ValueError("ACE-Step 구간 기획 코드가 올바르지 않습니다.")
+        codes.extend(generated)
+    for _,extra in result:
+        extra["audio_codes"] = [codes]
+    return result
+
+
 class AceContinue:
     """Keep the music plan independent of the final mix and share optional intro codes."""
 
@@ -150,13 +194,15 @@ class AceContinue:
                       temperature=("FLOAT",), top_p=("FLOAT",), top_k=("INT",), min_p=("FLOAT",))
         return {"required": fields, "optional": {"opening": ("ASSETFORGE_ACE_OPENING",),
                                                   "mix_tags": ("STRING", {"default": ""}),
+                                                  "movements": ("STRING", {"default": ""}),
                                                   "instrumental_mix": ("BOOLEAN", {"default": False})}}
 
     RETURN_TYPES = ("CONDITIONING",)
     FUNCTION = "encode"
     CATEGORY = "audio/assetforge"
 
-    def encode(self, clip, tags, timesignature, opening=None, mix_tags="", instrumental_mix=False, **settings):
+    def encode(self, clip, tags, timesignature, opening=None, mix_tags="", instrumental_mix=False,
+               movements="", **settings):
         options = dict(settings, timesignature=int(timesignature), generate_audio_codes=True)
         tokens = clip.tokenize(tags, **options)
         if mix_tags:
@@ -164,7 +210,7 @@ class AceContinue:
             # playing directions for each instrumental section and reprise.
             mix = clip.tokenize(mix_tags, **options)
             tokens["qwen3_06b"] = mix["qwen3_06b"]
-        if opening is None:
+        if opening is None and not movements:
             return (clip.encode_from_tokens_scheduled(tokens),)
 
         from inspect import signature
@@ -174,8 +220,12 @@ class AceContinue:
         params = signature(sample_manual_loop_no_classes).parameters
         start = params["audio_start_id"].default
         end = params["audio_end_id"].default
-        if not opening or not all(0 <= code < end-start for code in opening):
+        if opening is not None and (not opening or not all(0 <= code < end-start for code in opening)):
             raise ValueError("잘못된 ACE-Step 도입부 코드입니다.")
+        if movements and instrumental_mix:
+            return (plan_movements(clip,tokens,options,json.loads(movements),opening,start,end),)
+        if opening is None:
+            return (clip.encode_from_tokens_scheduled(tokens),)
         meta = tokens["lm_metadata"]
         expected = meta["min_tokens"]
         if expected <= len(opening):
@@ -388,9 +438,9 @@ class AceProjectedGuidance:
 
 
 def phrase_similarity(x):
-    """Weakest of two consecutive matches, for three adjacent 4.2–16 s phrases."""
+    """Weakest of two consecutive matches, for three adjacent 4.2–32 s phrases."""
     best = 0.
-    for lag in range(21,min(80,len(x)//3)+1):
+    for lag in range(21,min(160,len(x)//3)+1):
         # Each row contains one phrase. Center each coordinate to ignore
         # a consistent instrumental colour shared by different melodies.
         windows = np.lib.stride_tricks.sliding_window_view(x,lag,axis=0)

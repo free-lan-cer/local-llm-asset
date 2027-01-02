@@ -44,7 +44,8 @@ class Spec(BaseModel):
     height: int | None = Field(default=None,ge=16,le=4096)
     format: Literal['png','webp'] = 'png'
     render_3d: bool = False
-    visual_style: Literal['auto','anime','painted','realistic'] = 'auto'
+    visual_style: Literal['auto','game','anime','painted','realistic'] = 'auto'
+    image_translate: bool = False
     image_refine: bool = True
     image_reference: str = Field(default='',pattern=r'^$|^[a-f0-9]{32}$')
     image_strength: float | None = Field(default=None,ge=.15,le=.90)

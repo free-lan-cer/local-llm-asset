@@ -539,6 +539,83 @@ def groove_direction(text,plan):
     return ''
 
 
+def movement_plan(plan, text, caption, players):
+    """Schedule instrumental changes in 5 Hz planning codes, close to bar lines."""
+    seconds = plan['render_seconds']
+    if (seconds < 60 or flexible_pulse(text) or steady_texture(text) or
+            re.search(r'\b(?:constant (?:energy|intensity|dynamics)|no (?:build|climax|breakdown)|'
+                      r'unchanging|static harmony|uniform dynamics|microtonal|detuned|pitch bend|tape wobble)\b|'
+                      r'강약\s*없이|일정한\s*(?:강도|세기)|클라이맥스\s*없이|미분음|디튠|피치 벤드',text,re.I)):
+        return None
+    lead = players[0] if players else 'lead instrument'
+    answer = players[1] if len(players)>1 else lead
+    attack = ('Open directly on the theme, keep the upper register in reserve.'
+              if immediate_start(text) else 'Restrained opening, exposed midrange motif, room between phrases.')
+    opening = f'{attack} Let {lead} set out a long line over sparse harmony.'
+    development = (f'Bring in {answer} against the opening motif. Build momentum through moving inner voices, '
+                   'tied notes across bar lines and delayed resolutions.')
+    contrast = (f'Pull back the accompaniment. Shift the focus to {answer} in a lower register, '
+                'new chord inversions, a descending answer and a moment of space before the rise.')
+    rise = (f'Build in successive waves. Sequence fragments of the theme through changing chords, '
+            f'let {answer} climb in shorter phrases, layer the accompaniment gradually, suspend the cadence.')
+    peak = (f'Resolve the tension with the only full dynamic peak. Bring back the {lead} theme '
+            'in wider voicings, extend the last phrase and let the backing breathe under the lead.')
+    ending = ('Thin the layers and lead harmonically back into the opening pulse.'
+              if plan['loop'] else 'Release the tension, recall the opening figure and settle into a clean cadence.')
+    tags = [t for t in SECTION.findall(plan['lyrics']) if t.casefold()!='instrumental']
+    groups = [[] for _ in range(6)]
+    current = 0
+    for tag in tags:
+        name = tag.split(' - ',1)[0].strip().casefold()
+        if name in ('outro','turnaround','return to main theme'):
+            current = 5
+        elif name in ('final chorus','climax'):
+            current = 4
+        elif name=='solo' or (current==2 and name=='build'):
+            current = 3
+        elif name in ('break','breakdown','bridge','instrumental') and current<3:
+            current = 2
+        elif name in ('build','chorus','response') and current==0:
+            current = 1
+        groups[current].append('['+tag+']')
+    # The full production brief still conditions XL. For each planning call,
+    # keep the shared genre and harmony without repeating every climax cue.
+    clauses = [s.strip(' .') for s in re.split(r'[,;\n]+|(?<=[.!?])\s+',caption)]
+    core = [s for s in clauses if s and not re.search(
+        r'\b(?:finale?|intro|outro|breakdown|climax|solo|chorus|verses?|opening motif|second.half|'
+        r'carries the main melody|instrumental$)\b',s,re.I)]
+    common = core[:3]+[s for s in core[3:] if re.search(
+        r'\b(?:chords?|harmon\w*|two.step|four.on.the.floor|groove|drumless|without|avoid|no)\b',s,re.I)]
+    style = ', '.join(common) or 'Instrumental music'
+    groove = groove_direction(text,plan)
+    if groove:
+        development += ' '+groove
+    if (rhythmic_track(text) and not re.search(
+            r'\b(?:trot|oom.pah|polka|enka|march|staccato|bouncy|vibrato|waltz)\b|트로트|폴카|엔카|행진곡|스타카토',text,re.I)):
+        style += '. Connected melodic lines across the beat, restrained vibrato, asymmetrical accents'
+    beats = 3 if plan['timesignature']=='6' else int(plan['timesignature'])
+    bar = 5*60*beats/plan['bpm']
+    total = 5*seconds
+    grid = bar*4 if 4*bar<=total*.09 else bar
+    boundaries = [0]
+    for fraction in (.16,.38,.57,.76,.93):
+        end = round(round(total*fraction/grid)*grid)
+        if len(boundaries)==1:
+            end = max(end,plan.get('opening',{}).get('codes',0)+10)
+        boundaries.append(max(boundaries[-1]+25,min(end,total-25*(len(groups)-len(boundaries)))))
+    boundaries.append(total)
+    stages = []
+    for i,(label,direction) in enumerate(zip(
+            ('도입','전개','전환','고조','절정','연결' if plan['loop'] else '마무리'),
+            (opening,development,contrast,rise,peak,ending))):
+        default = ('Intro' if not immediate_start(text) else 'Main Theme','Verse','Bridge','Build','Final Chorus',
+                   'Turnaround' if plan['loop'] else 'Outro')[i]
+        cues = groups[i] or ['['+default+']']
+        stages.append(dict(label=label,end=boundaries[i+1],direction=direction,
+                           lyrics='\n\n'.join(['[Instrumental]',*cues])))
+    return dict(style=style,context=max(20,min(60,round(4*bar))),stages=stages)
+
+
 def instrumental_direction(spec, plan, caption, players):
     """Give an instrumental its own melodic foreground, separate from mix instructions."""
     text = spec['prompt']
@@ -551,6 +628,10 @@ def instrumental_direction(spec, plan, caption, players):
     if melodic:
         lead = players[0] if players else 'the main instrument'
         plan['lead_instrument'] = lead
+        if not spec.get('reference_id'):
+            movements = movement_plan(plan,text,caption,players)
+            if movements:
+                plan['movements'] = movements
         # Keep vocal-like phrasing without providing dummy syllables to either encoder.
         if 'carries the main melody' not in caption:
             lines.append(f'{lead} carries the main melody.')
@@ -563,7 +644,7 @@ def instrumental_direction(spec, plan, caption, players):
         caption = 'Instrumental. '+caption
     caption = ' '.join([caption.rstrip(' .')+'.',*lines])
     plan['instrumental_mix'] = caption + (
-        ' Articulated notes with natural decay, clear separation between melody and accompaniment.'
+        ' Natural note decay, clear separation, smooth upper harmonics and dynamic headroom.'
         if melodic else 'Defined transients, consistent space between layers.')
     return caption
 
